@@ -10,6 +10,7 @@ class ServerPreferences(context: Context) {
     private val gson = Gson()
     private val serversKey = "servers_list"
     private val selectedServerKey = "selected_server_id"
+    private val subscriptionUrlKey = "subscription_url"
 
     fun saveServers(servers: List<ServerConfig>) {
         prefs.edit().putString(serversKey, gson.toJson(servers)).apply()
@@ -28,5 +29,13 @@ class ServerPreferences(context: Context) {
     fun getSelectedServer(): ServerConfig? {
         val id = prefs.getString(selectedServerKey, null) ?: return null
         return loadServers().find { it.id == id }
+    }
+
+    fun saveSubscriptionUrl(url: String) {
+        prefs.edit().putString(subscriptionUrlKey, url).apply()
+    }
+
+    fun getSubscriptionUrl(): String? {
+        return prefs.getString(subscriptionUrlKey, null)
     }
 }

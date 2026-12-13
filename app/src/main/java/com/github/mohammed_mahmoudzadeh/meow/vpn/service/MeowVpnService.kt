@@ -15,13 +15,9 @@ import com.github.mohammed_mahmoudzadeh.meow.vpn.config.ServerConfig
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.SubscriptionParser
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.HevTunnel
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.XrayEngine
+import com.github.mohammed_mahmoudzadeh.meow.vpn.net.SubscriptionManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.prefs.ServerPreferences
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.*
 import java.io.File
 
 class MeowVpnService : VpnService() {
@@ -33,6 +29,9 @@ class MeowVpnService : VpnService() {
         const val ACTION_START = "com.github.mohammed_mahmoudzadeh.meow.vpn.START"
         const val ACTION_STOP = "com.github.mohammed_mahmoudzadeh.meow.vpn.STOP"
 
+        // Temporary test subscription URL. Replace with your real one later.
+        private const val TEST_SUBSCRIPTION_URL = "https://example.com/sub"
+
         @Volatile
         var isRunning: Boolean = false
             private set
@@ -41,8 +40,7 @@ class MeowVpnService : VpnService() {
     private var tunFd: ParcelFileDescriptor? = null
     private var hevConfigFile: File? = null
     private lateinit var prefs: ServerPreferences
-    
-    // Coroutine scope for background tasks
+
     private val job = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.IO + job)
 
@@ -74,8 +72,22 @@ class MeowVpnService : VpnService() {
 
         serviceScope.launch {
             try {
+                // 1. Try to load from subscription URL (if exists) or fallback to assets
                 var servers = prefs.loadServers()
+                
                 if (servers.isEmpty()) {
+                    Log.i(TAG, "Server list empty. Trying to fetch from subscription URL...")
+                    val subscriptionUrl = prefs.getSubscriptionUrl() ?: TEST_SUBSCRIPTION_URL
+                    
+                    val fetchSuccess = SubscriptionManager.updateSubscription(subscriptionUrl, this@MeowVpnService)
+                    if (fetchSuccess) {
+                        servers = prefs.loadServers()
+                    }
+                }
+
+                // 2. If still empty, load from assets
+                if (servers.isEmpty()) {
+                    Log.i(TAG, "Loading fallback configs from assets...")
                     servers = loadServersFromAssets()
                 }
 
@@ -85,17 +97,15 @@ class MeowVpnService : VpnService() {
                     return@launch
                 }
 
-                // Try up to 5 servers one by one
+                // 3. Try up to 5 servers one by one
                 var connected = false
                 val serversToTest = servers.take(5)
                 
                 for (server in serversToTest) {
                     Log.i(TAG, "Testing connection to: ${server.remark} (${server.address})...")
                     
-                    // Stop any previous instance
                     XrayEngine.stop()
                     
-                    // Try to start Xray with this server
                     val started = XrayEngine.start(server)
                     if (started) {
                         Log.i(TAG, "Successfully connected to server: ${server.remark}")
@@ -105,7 +115,7 @@ class MeowVpnService : VpnService() {
                         withContext(Dispatchers.Main) {
                             establishAndStart(server)
                         }
-                        break // Stop testing other servers
+                        break
                     } else {
                         Log.w(TAG, "Failed to connect to server: ${server.remark}")
                     }
