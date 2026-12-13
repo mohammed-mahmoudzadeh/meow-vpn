@@ -4,12 +4,10 @@ import android.util.Log
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.ServerConfig
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.XrayConfigBuilder
 import libXray.LibXray
-import org.json.JSONArray
 import org.json.JSONObject
 
 object XrayEngine {
     private const val TAG = "XrayEngine"
-    private const val MAX_BATCH_SIZE = 5 // libXray limit
 
     fun start(server: ServerConfig): Boolean {
         return try {
@@ -35,67 +33,36 @@ object XrayEngine {
         }
     }
 
-    fun pingBatch(servers: List<ServerConfig>, timeoutMs: Long = 3000, url: String = "http://www.gstatic.com/generate_204"): List<Pair<ServerConfig, Long>> {
-        if (servers.isEmpty()) return emptyList()
-
-        val allResults = mutableListOf<Pair<ServerConfig, Long>>()
-        val chunks = servers.chunked(MAX_BATCH_SIZE)
-        
-        for ((index, chunk) in chunks.withIndex()) {
-            Log.d(TAG, "Pinging batch ${index + 1}/${chunks.size} (${chunk.size} servers)")
-            val chunkResults = executeSinglePingBatch(chunk, timeoutMs, url)
-            Log.d(TAG, "Batch ${index + 1} finished. Results: ${chunkResults.size}")
-            allResults.addAll(chunkResults)
-        }
-
-        return allResults
-    }
-
-    private fun executeSinglePingBatch(servers: List<ServerConfig>, timeoutMs: Long, url: String): List<Pair<ServerConfig, Long>> {
+    /**
+     * Tests a single server by making a real HTTP request through it.
+     * Returns the delay in milliseconds, or -1 if failed.
+     */
+    fun testServer(server: ServerConfig, timeoutMs: Long = 2000): Long {
         return try {
-            val configsArray = JSONArray()
-            for (server in servers) {
-                val item = JSONObject()
-                item.put("xrayJson", XrayConfigBuilder.build(server))
-                item.put("outboundTag", "proxy")
-                configsArray.put(item)
-            }
-
+            val configJson = XrayConfigBuilder.build(server)
             val payload = JSONObject()
-            payload.put("configs", configsArray)
+            payload.put("xrayJson", configJson)
+            payload.put("url", "http://www.gstatic.com/generate_204")
             payload.put("timeout", timeoutMs)
-            payload.put("url", url)
-            payload.put("warm", false)
 
             val request = JSONObject()
             request.put("apiVersion", 3)
-            request.put("method", "pingBatch")
+            request.put("method", "testXray")
             request.put("payload", payload)
 
             val responseStr = LibXray.invoke(request.toString())
+            Log.d(TAG, "Test response for ${server.remark}: $responseStr")
             
             val responseObj = JSONObject(responseStr)
-            if (!responseObj.optBoolean("success", false)) {
-                Log.e(TAG, "PingBatch failed: ${responseObj.optString("error")}")
-                return emptyList()
+            if (responseObj.optBoolean("success", false)) {
+                // Assuming the response contains delay in ms
+                responseObj.optLong("delay", -1L)
+            } else {
+                -1L
             }
-
-            val dataArray = responseObj.optJSONArray("data")
-            if (dataArray == null) return emptyList()
-
-            val results = mutableListOf<Pair<ServerConfig, Long>>()
-            for (i in 0 until dataArray.length()) {
-                val res = dataArray.getJSONObject(i)
-                val success = res.optBoolean("success", false)
-                val delay = if (success) res.optLong("delay", -1) else -1L
-                if (i < servers.size) {
-                    results.add(Pair(servers[i], delay))
-                }
-            }
-            results
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to execute single pingBatch", e)
-            emptyList()
+            Log.e(TAG, "Failed to test server", e)
+            -1L
         }
     }
 

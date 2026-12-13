@@ -85,12 +85,35 @@ class MeowVpnService : VpnService() {
                     return@launch
                 }
 
-                // Just take the first server and start it directly
-                val server = servers.first()
-                Log.i(TAG, "Starting directly with server: ${server.remark} (${server.address})")
+                // Try up to 5 servers one by one
+                var connected = false
+                val serversToTest = servers.take(5)
                 
-                withContext(Dispatchers.Main) {
-                    establishAndStart(server)
+                for (server in serversToTest) {
+                    Log.i(TAG, "Testing connection to: ${server.remark} (${server.address})...")
+                    
+                    // Stop any previous instance
+                    XrayEngine.stop()
+                    
+                    // Try to start Xray with this server
+                    val started = XrayEngine.start(server)
+                    if (started) {
+                        Log.i(TAG, "Successfully connected to server: ${server.remark}")
+                        prefs.saveSelectedServer(server.id)
+                        connected = true
+                        
+                        withContext(Dispatchers.Main) {
+                            establishAndStart(server)
+                        }
+                        break // Stop testing other servers
+                    } else {
+                        Log.w(TAG, "Failed to connect to server: ${server.remark}")
+                    }
+                }
+
+                if (!connected) {
+                    Log.e(TAG, "All tested servers failed. Cannot start VPN.")
+                    withContext(Dispatchers.Main) { cleanupAfterFailure() }
                 }
 
             } catch (e: Exception) {
@@ -125,12 +148,8 @@ class MeowVpnService : VpnService() {
             configFile.writeText(HevConfigBuilder.build(8500, "10.10.14.1"))
             hevConfigFile = configFile
 
-            if (!XrayEngine.start(server)) {
-                Log.e(TAG, "Xray failed to start")
-                cleanupAfterFailure()
-                return
-            }
-
+            // NOTE: Xray is already started in startVpn(), so we don't start it again here.
+            
             if (!HevTunnel.start(configFile, pfd.fd)) {
                 Log.e(TAG, "HevTunnel failed to start")
                 cleanupAfterFailure()
