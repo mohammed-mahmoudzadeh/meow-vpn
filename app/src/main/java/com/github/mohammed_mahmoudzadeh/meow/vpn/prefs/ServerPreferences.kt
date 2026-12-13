@@ -1,0 +1,32 @@
+package com.github.mohammed_mahmoudzadeh.meow.vpn.prefs
+
+import android.content.Context
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.github.mohammed_mahmoudzadeh.meow.vpn.config.ServerConfig
+
+class ServerPreferences(context: Context) {
+    private val prefs = context.getSharedPreferences("meow_vpn_prefs", Context.MODE_PRIVATE)
+    private val gson = Gson()
+    private val serversKey = "servers_list"
+    private val selectedServerKey = "selected_server_id"
+
+    fun saveServers(servers: List<ServerConfig>) {
+        prefs.edit().putString(serversKey, gson.toJson(servers)).apply()
+    }
+
+    fun loadServers(): List<ServerConfig> {
+        val json = prefs.getString(serversKey, null) ?: return emptyList()
+        val type = object : TypeToken<List<ServerConfig>>() {}.type
+        return try { gson.fromJson(json, type) } catch (e: Exception) { emptyList() }
+    }
+
+    fun saveSelectedServer(id: String) {
+        prefs.edit().putString(selectedServerKey, id).apply()
+    }
+
+    fun getSelectedServer(): ServerConfig? {
+        val id = prefs.getString(selectedServerKey, null) ?: return null
+        return loadServers().find { it.id == id }
+    }
+}
