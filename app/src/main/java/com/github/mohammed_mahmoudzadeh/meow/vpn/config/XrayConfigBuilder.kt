@@ -61,6 +61,14 @@ object XrayConfigBuilder {
         }
         outbound.put("streamSettings", streamSettings)
 
+        // Mux: TCP Mux disabled for Vision, XUDP enabled, UDP/443 skips Mux
+        val mux = JSONObject()
+        mux.put("enabled", true)
+        mux.put("concurrency", -1)
+        mux.put("xudpConcurrency", 16)
+        mux.put("xudpProxyUDP443", "skip")
+        outbound.put("mux", mux)
+
         outbounds.put(outbound)
         root.put("outbounds", outbounds)
 
@@ -127,6 +135,14 @@ object XrayConfigBuilder {
             }
             outbound.put("streamSettings", streamSettings)
 
+            // Mux: TCP Mux disabled for Vision, XUDP enabled, UDP/443 skips Mux
+            val mux = JSONObject()
+            mux.put("enabled", true)
+            mux.put("concurrency", -1)
+            mux.put("xudpConcurrency", 16)
+            mux.put("xudpProxyUDP443", "skip")
+            outbound.put("mux", mux)
+
             outbounds.put(outbound)
         }
 
@@ -141,8 +157,8 @@ object XrayConfigBuilder {
         val pingConfig = JSONObject()
         pingConfig.put("destination", "https://www.gstatic.com/generate_204")
         pingConfig.put("interval", "10s")
-        pingConfig.put("sampling", 2) // Reduced from 3 to 2
-        pingConfig.put("timeout", "5s") // Increased from 3s to 5s
+        pingConfig.put("sampling", 2)
+        pingConfig.put("timeout", "5s")
         burstObservatory.put("pingConfig", pingConfig)
 
         val subjectSelectorArray = JSONArray()
@@ -172,8 +188,8 @@ object XrayConfigBuilder {
         strategy.put("type", "leastLoad")
         val strategySettings = JSONObject()
         strategySettings.put("expected", 1)
-        strategySettings.put("maxRTT", "2000ms") // Increased from 600ms to 2000ms
-        strategySettings.put("tolerance", 0.1)    // Increased from 0.01 to 0.1
+        strategySettings.put("maxRTT", "2000ms")
+        strategySettings.put("tolerance", 0.1)
 
         val baselines = JSONArray()
         baselines.put("800ms")
