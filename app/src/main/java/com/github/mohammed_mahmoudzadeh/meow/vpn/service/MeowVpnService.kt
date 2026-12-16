@@ -152,6 +152,17 @@ class MeowVpnService : VpnService() {
                     topServers = top10
                 }
 
+                // Final check: use pingChunk (real network test) instead of pingOnly
+                val finalCheck = XrayEngine.pingChunk(topServers, timeoutSeconds = 5)
+                val anyAlive = finalCheck.any { it.second > 0 }
+
+                if (!anyAlive) {
+                    Log.e(TAG, "All top servers are unreachable. Aborting VPN startup.")
+                    updateNotification("All servers unreachable. VPN not started.", 0)
+                    withContext(Dispatchers.Main) { cleanupAfterFailure() }
+                    return@launch
+                }
+
                 // Restart Xray with Balancer to initialize observatory
                 Log.i(TAG, "Restarting Xray with Balancer to initialize observatory...")
                 XrayEngine.stop()

@@ -61,7 +61,6 @@ object XrayConfigBuilder {
         }
         outbound.put("streamSettings", streamSettings)
 
-        // Mux: TCP Mux disabled for Vision, XUDP enabled, UDP/443 skips Mux
         val mux = JSONObject()
         mux.put("enabled", true)
         mux.put("concurrency", -1)
@@ -70,6 +69,13 @@ object XrayConfigBuilder {
         outbound.put("mux", mux)
 
         outbounds.put(outbound)
+
+        // Block all fallback traffic — no direct leak
+        val blackhole = JSONObject()
+        blackhole.put("tag", "block")
+        blackhole.put("protocol", "blackhole")
+        outbounds.put(blackhole)
+
         root.put("outbounds", outbounds)
 
         return root.toString()
@@ -135,7 +141,6 @@ object XrayConfigBuilder {
             }
             outbound.put("streamSettings", streamSettings)
 
-            // Mux: TCP Mux disabled for Vision, XUDP enabled, UDP/443 skips Mux
             val mux = JSONObject()
             mux.put("enabled", true)
             mux.put("concurrency", -1)
@@ -146,13 +151,13 @@ object XrayConfigBuilder {
             outbounds.put(outbound)
         }
 
-        val direct = JSONObject()
-        direct.put("tag", "direct")
-        direct.put("protocol", "freedom")
-        outbounds.put(direct)
+        // Block all fallback traffic — no direct leak
+        val blackhole = JSONObject()
+        blackhole.put("tag", "block")
+        blackhole.put("protocol", "blackhole")
+        outbounds.put(blackhole)
         root.put("outbounds", outbounds)
 
-        // Burst Observatory (for leastLoad)
         val burstObservatory = JSONObject()
         val pingConfig = JSONObject()
         pingConfig.put("destination", "https://www.gstatic.com/generate_204")
@@ -166,7 +171,6 @@ object XrayConfigBuilder {
         burstObservatory.put("subjectSelector", subjectSelectorArray)
         root.put("burstObservatory", burstObservatory)
 
-        // Routing & Balancer
         val routing = JSONObject()
         val rules = JSONArray()
         val rule = JSONObject()
@@ -182,7 +186,7 @@ object XrayConfigBuilder {
         val balancerSelectorArray = JSONArray()
         for (tag in serverTags) balancerSelectorArray.put(tag)
         balancer.put("selector", balancerSelectorArray)
-        balancer.put("fallbackTag", "direct")
+        balancer.put("fallbackTag", "block")
 
         val strategy = JSONObject()
         strategy.put("type", "leastLoad")
