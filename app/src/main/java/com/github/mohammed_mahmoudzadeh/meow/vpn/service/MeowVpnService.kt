@@ -9,16 +9,22 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.R
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.HevConfigBuilder
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.ServerConfig
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.SubscriptionParser
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.HevTunnel
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.XrayEngine
+import com.github.mohammed_mahmoudzadeh.meow.vpn.net.BackgroundPingerWorker
+import com.github.mohammed_mahmoudzadeh.meow.vpn.net.DownloadTester
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.SubscriptionManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.prefs.ServerPreferences
 import kotlinx.coroutines.*
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 class MeowVpnService : VpnService() {
 
@@ -29,7 +35,6 @@ class MeowVpnService : VpnService() {
         const val ACTION_START = "com.github.mohammed_mahmoudzadeh.meow.vpn.START"
         const val ACTION_STOP = "com.github.mohammed_mahmoudzadeh.meow.vpn.STOP"
 
-        // Temporary test subscription URL. Replace with your real one later.
         private const val TEST_SUBSCRIPTION_URL = "https://example.com/sub"
 
         @Volatile
@@ -48,6 +53,7 @@ class MeowVpnService : VpnService() {
         super.onCreate()
         prefs = ServerPreferences(this)
         createNotificationChannel()
+        scheduleBackgroundPinger()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -57,7 +63,7 @@ class MeowVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             else -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Connecting..."))
+                startForeground(NOTIFICATION_ID, buildNotification("Connecting...", 0))
                 startVpn()
                 return START_STICKY
             }
@@ -72,57 +78,94 @@ class MeowVpnService : VpnService() {
 
         serviceScope.launch {
             try {
-                // 1. Try to load from subscription URL (if exists) or fallback to assets
+                updateNotification("Loading servers...", 0)
                 var servers = prefs.loadServers()
-                
                 if (servers.isEmpty()) {
-                    Log.i(TAG, "Server list empty. Trying to fetch from subscription URL...")
-                    val subscriptionUrl = prefs.getSubscriptionUrl() ?: TEST_SUBSCRIPTION_URL
-                    
-                    val fetchSuccess = SubscriptionManager.updateSubscription(subscriptionUrl, this@MeowVpnService)
-                    if (fetchSuccess) {
-                        servers = prefs.loadServers()
-                    }
+                    val subUrl = prefs.getSubscriptionUrl() ?: TEST_SUBSCRIPTION_URL
+                    SubscriptionManager.updateSubscription(subUrl, this@MeowVpnService)
+                    servers = prefs.loadServers()
                 }
-
-                // 2. If still empty, load from assets
                 if (servers.isEmpty()) {
-                    Log.i(TAG, "Loading fallback configs from assets...")
                     servers = loadServersFromAssets()
                 }
-
                 if (servers.isEmpty()) {
-                    Log.e(TAG, "No server config available")
+                    updateNotification("No servers found!", 0)
                     withContext(Dispatchers.Main) { cleanupAfterFailure() }
                     return@launch
                 }
 
-                // 3. Try up to 5 servers one by one
-                var connected = false
-                val serversToTest = servers.take(5)
+                var topServers = prefs.loadTopServers()
                 
-                for (server in serversToTest) {
-                    Log.i(TAG, "Testing connection to: ${server.remark} (${server.address})...")
-                    
-                    XrayEngine.stop()
-                    
-                    val started = XrayEngine.start(server)
-                    if (started) {
-                        Log.i(TAG, "Successfully connected to server: ${server.remark}")
-                        prefs.saveSelectedServer(server.id)
-                        connected = true
+                if (topServers.isEmpty()) {
+                    val totalServers = servers.size
+                    val chunkSize = 10
+                    val chunks = servers.chunked(chunkSize)
+                    val aliveServers = mutableListOf<ServerConfig>()
+                    var processedServers = 0
+
+                    for (chunk in chunks) {
+                        val results = XrayEngine.pingChunk(chunk, timeoutSeconds = 5)
+                        Log.d(TAG, "Chunk results: ${results.size} total, ${results.count { it.second > 0 }} alive")
                         
-                        withContext(Dispatchers.Main) {
-                            establishAndStart(server)
+                        val chunkAlive = results.filter { it.second > 0 }.map { it.first }
+                        aliveServers.addAll(chunkAlive)
+                        
+                        processedServers += chunk.size
+                        val progress = (processedServers.toFloat() / totalServers * 100).toInt().coerceIn(0, 100)
+                        updateNotification("Testing servers...", progress)
+
+                        if (aliveServers.size >= 5) {
+                            Log.i(TAG, "Found 5 healthy servers. Stopping scan early.")
+                            break
                         }
-                        break
-                    } else {
-                        Log.w(TAG, "Failed to connect to server: ${server.remark}")
                     }
+
+                    if (aliveServers.isEmpty()) {
+                        Log.e(TAG, "No working servers found. All pings failed.")
+                        updateNotification("No working servers found.", 0)
+                        withContext(Dispatchers.Main) { cleanupAfterFailure() }
+                        return@launch
+                    }
+
+                    var bestServer: ServerConfig? = null
+                    var bestSpeed = 0.0
+                    val serversToSpeedTest = aliveServers.take(5)
+                    
+                    for ((index, server) in serversToSpeedTest.withIndex()) {
+                        val progress = 90 + ((index.toFloat() / serversToSpeedTest.size) * 10).toInt()
+                        updateNotification("Testing speed...", progress)
+                        
+                        XrayEngine.stop()
+                        if (XrayEngine.start(server)) {
+                            val speed = DownloadTester.testSpeed()
+                            if (speed > bestSpeed) {
+                                bestSpeed = speed
+                                bestServer = server
+                            }
+                        }
+                        XrayEngine.stop()
+                    }
+
+                    if (bestServer == null) bestServer = aliveServers.first()
+                    val top10 = (listOf(bestServer) + aliveServers.filter { it.id != bestServer?.id }.take(9))
+                    prefs.saveTopServers(top10)
+                    topServers = top10
                 }
 
-                if (!connected) {
-                    Log.e(TAG, "All tested servers failed. Cannot start VPN.")
+                // Restart Xray with Balancer to initialize observatory
+                Log.i(TAG, "Restarting Xray with Balancer to initialize observatory...")
+                XrayEngine.stop()
+                
+                updateNotification("Connecting...", 100)
+                val started = XrayEngine.startWithBalancer(topServers)
+                
+                if (started) {
+                    withContext(Dispatchers.Main) {
+                        establishAndStart(topServers.first())
+                        updateNotification("Connected to ${topServers.first().remark}", 0)
+                    }
+                } else {
+                    Log.e(TAG, "Xray failed to start with top servers.")
                     withContext(Dispatchers.Main) { cleanupAfterFailure() }
                 }
 
@@ -158,8 +201,6 @@ class MeowVpnService : VpnService() {
             configFile.writeText(HevConfigBuilder.build(8500, "10.10.14.1"))
             hevConfigFile = configFile
 
-            // NOTE: Xray is already started in startVpn(), so we don't start it again here.
-            
             if (!HevTunnel.start(configFile, pfd.fd)) {
                 Log.e(TAG, "HevTunnel failed to start")
                 cleanupAfterFailure()
@@ -167,7 +208,6 @@ class MeowVpnService : VpnService() {
             }
 
             isRunning = true
-            updateNotification("Connected to ${server.remark}")
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to establish VPN", t)
             cleanupAfterFailure()
@@ -187,6 +227,15 @@ class MeowVpnService : VpnService() {
             Log.e(TAG, "Failed to load fallback configs", e)
             emptyList()
         }
+    }
+
+    private fun scheduleBackgroundPinger() {
+        val request = PeriodicWorkRequestBuilder<BackgroundPingerWorker>(30, TimeUnit.MINUTES).build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "MeowVpnPinger",
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
     }
 
     private fun stopVpn() {
@@ -233,18 +282,24 @@ class MeowVpnService : VpnService() {
         }
     }
 
-    private fun buildNotification(text: String): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+    private fun buildNotification(text: String, progress: Int): Notification {
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Meow VPN")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_vpn_tile)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+
+        if (progress in 1..99) {
+            builder.setProgress(100, progress, false)
+            builder.setSubText("$progress%")
+        }
+
+        return builder.build()
     }
 
-    private fun updateNotification(text: String) {
+    private fun updateNotification(text: String, progress: Int = 0) {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIFICATION_ID, buildNotification(text))
+        nm.notify(NOTIFICATION_ID, buildNotification(text, progress))
     }
 }

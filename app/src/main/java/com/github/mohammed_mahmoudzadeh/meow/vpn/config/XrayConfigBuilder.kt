@@ -9,12 +9,10 @@ object XrayConfigBuilder {
     fun build(server: ServerConfig): String {
         val root = JSONObject()
 
-        // Log Settings
         val log = JSONObject()
         log.put("loglevel", "warning")
         root.put("log", log)
 
-        // Inbounds (SOCKS)
         val inbounds = JSONArray()
         val inbound = JSONObject()
         inbound.put("tag", "socks-in")
@@ -27,13 +25,11 @@ object XrayConfigBuilder {
         inbounds.put(inbound)
         root.put("inbounds", inbounds)
 
-        // Outbounds (VLESS)
         val outbounds = JSONArray()
         val outbound = JSONObject()
         outbound.put("tag", "proxy")
         outbound.put("protocol", "vless")
 
-        // Settings -> Vnext
         val settings = JSONObject()
         val vnextArray = JSONArray()
         val vnext = JSONObject()
@@ -44,23 +40,16 @@ object XrayConfigBuilder {
         val user = JSONObject()
         user.put("id", server.uuid)
         user.put("encryption", "none")
-        if (!server.flow.isNullOrEmpty()) {
-            user.put("flow", server.flow)
-        }
+        if (!server.flow.isNullOrEmpty()) user.put("flow", server.flow)
         usersArray.put(user)
         vnext.put("users", usersArray)
-
         vnextArray.put(vnext)
         settings.put("vnext", vnextArray)
         outbound.put("settings", settings)
 
-        // Stream Settings (Reality, TLS, etc.)
         val streamSettings = JSONObject()
         streamSettings.put("network", server.network)
-        if (server.security != null) {
-            streamSettings.put("security", server.security)
-        }
-
+        if (server.security != null) streamSettings.put("security", server.security)
         if (server.security == "reality") {
             val realitySettings = JSONObject()
             realitySettings.put("serverName", server.sni ?: "")
@@ -69,18 +58,135 @@ object XrayConfigBuilder {
             realitySettings.put("shortId", server.shortId ?: "")
             realitySettings.put("spiderX", "/")
             streamSettings.put("realitySettings", realitySettings)
-        } else if (server.security == "tls") {
-            val tlsSettings = JSONObject()
-            tlsSettings.put("serverName", server.sni ?: "")
-            if (!server.fingerprint.isNullOrEmpty()) {
-                tlsSettings.put("fingerprint", server.fingerprint)
-            }
-            streamSettings.put("tlsSettings", tlsSettings)
         }
-
         outbound.put("streamSettings", streamSettings)
+
         outbounds.put(outbound)
         root.put("outbounds", outbounds)
+
+        return root.toString()
+    }
+
+    fun buildWithBalancer(servers: List<ServerConfig>): String {
+        val root = JSONObject()
+
+        val log = JSONObject()
+        log.put("loglevel", "debug")
+        root.put("log", log)
+
+        val inbounds = JSONArray()
+        val inbound = JSONObject()
+        inbound.put("tag", "socks-in")
+        inbound.put("listen", "127.0.0.1")
+        inbound.put("port", SOCKS_PORT)
+        inbound.put("protocol", "socks")
+        val inboundSettings = JSONObject()
+        inboundSettings.put("udp", true)
+        inbound.put("settings", inboundSettings)
+        inbounds.put(inbound)
+        root.put("inbounds", inbounds)
+
+        val outbounds = JSONArray()
+        val serverTags = mutableListOf<String>()
+
+        for ((index, server) in servers.withIndex()) {
+            val outbound = JSONObject()
+            val tag = "proxy-$index"
+            serverTags.add(tag)
+            outbound.put("tag", tag)
+            outbound.put("protocol", "vless")
+
+            val settings = JSONObject()
+            val vnextArray = JSONArray()
+            val vnext = JSONObject()
+            vnext.put("address", server.address)
+            vnext.put("port", server.port)
+
+            val usersArray = JSONArray()
+            val user = JSONObject()
+            user.put("id", server.uuid)
+            user.put("encryption", "none")
+            if (!server.flow.isNullOrEmpty()) user.put("flow", server.flow)
+            usersArray.put(user)
+            vnext.put("users", usersArray)
+            vnextArray.put(vnext)
+            settings.put("vnext", vnextArray)
+            outbound.put("settings", settings)
+
+            val streamSettings = JSONObject()
+            streamSettings.put("network", server.network)
+            if (server.security != null) streamSettings.put("security", server.security)
+            if (server.security == "reality") {
+                val realitySettings = JSONObject()
+                realitySettings.put("serverName", server.sni ?: "")
+                realitySettings.put("fingerprint", server.fingerprint ?: "chrome")
+                realitySettings.put("publicKey", server.publicKey ?: "")
+                realitySettings.put("shortId", server.shortId ?: "")
+                realitySettings.put("spiderX", "/")
+                streamSettings.put("realitySettings", realitySettings)
+            }
+            outbound.put("streamSettings", streamSettings)
+
+            outbounds.put(outbound)
+        }
+
+        val direct = JSONObject()
+        direct.put("tag", "direct")
+        direct.put("protocol", "freedom")
+        outbounds.put(direct)
+        root.put("outbounds", outbounds)
+
+        // Burst Observatory (for leastLoad)
+        val burstObservatory = JSONObject()
+        val pingConfig = JSONObject()
+        pingConfig.put("destination", "https://www.gstatic.com/generate_204")
+        pingConfig.put("interval", "10s")
+        pingConfig.put("sampling", 2) // Reduced from 3 to 2
+        pingConfig.put("timeout", "5s") // Increased from 3s to 5s
+        burstObservatory.put("pingConfig", pingConfig)
+
+        val subjectSelectorArray = JSONArray()
+        for (tag in serverTags) subjectSelectorArray.put(tag)
+        burstObservatory.put("subjectSelector", subjectSelectorArray)
+        root.put("burstObservatory", burstObservatory)
+
+        // Routing & Balancer
+        val routing = JSONObject()
+        val rules = JSONArray()
+        val rule = JSONObject()
+        rule.put("inboundTag", JSONArray().put("socks-in"))
+        rule.put("balancerTag", "balancer")
+        rules.put(rule)
+        routing.put("rules", rules)
+
+        val balancers = JSONArray()
+        val balancer = JSONObject()
+        balancer.put("tag", "balancer")
+
+        val balancerSelectorArray = JSONArray()
+        for (tag in serverTags) balancerSelectorArray.put(tag)
+        balancer.put("selector", balancerSelectorArray)
+        balancer.put("fallbackTag", "direct")
+
+        val strategy = JSONObject()
+        strategy.put("type", "leastLoad")
+        val strategySettings = JSONObject()
+        strategySettings.put("expected", 1)
+        strategySettings.put("maxRTT", "2000ms") // Increased from 600ms to 2000ms
+        strategySettings.put("tolerance", 0.1)    // Increased from 0.01 to 0.1
+
+        val baselines = JSONArray()
+        baselines.put("800ms")
+        baselines.put("1500ms")
+        baselines.put("2000ms")
+        strategySettings.put("baselines", baselines)
+
+        strategy.put("settings", strategySettings)
+        balancer.put("strategy", strategy)
+        balancers.put(balancer)
+
+        routing.put("balancers", balancers)
+        root.put("routing", routing)
 
         return root.toString()
     }

@@ -9,6 +9,7 @@ class ServerPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("meow_vpn_prefs", Context.MODE_PRIVATE)
     private val gson = Gson()
     private val serversKey = "servers_list"
+    private val topServersKey = "top_servers_list"
     private val selectedServerKey = "selected_server_id"
     private val subscriptionUrlKey = "subscription_url"
 
@@ -18,6 +19,16 @@ class ServerPreferences(context: Context) {
 
     fun loadServers(): List<ServerConfig> {
         val json = prefs.getString(serversKey, null) ?: return emptyList()
+        val type = object : TypeToken<List<ServerConfig>>() {}.type
+        return try { gson.fromJson(json, type) } catch (e: Exception) { emptyList() }
+    }
+
+    fun saveTopServers(servers: List<ServerConfig>) {
+        prefs.edit().putString(topServersKey, gson.toJson(servers)).apply()
+    }
+
+    fun loadTopServers(): List<ServerConfig> {
+        val json = prefs.getString(topServersKey, null) ?: return emptyList()
         val type = object : TypeToken<List<ServerConfig>>() {}.type
         return try { gson.fromJson(json, type) } catch (e: Exception) { emptyList() }
     }
