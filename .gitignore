@@ -26,3 +26,6 @@ app/src/main/assets/default_configs.txt
 
 # Kotlin
 .kotlin/
+
+#vs code
+.vscode/

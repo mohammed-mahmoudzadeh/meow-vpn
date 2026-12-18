@@ -147,9 +147,11 @@ class MeowVpnService : VpnService() {
                     }
 
                     if (bestServer == null) bestServer = aliveServers.first()
-                    val top10 = (listOf(bestServer) + aliveServers.filter { it.id != bestServer?.id }.take(9))
-                    prefs.saveTopServers(top10)
-                    topServers = top10
+                    val top20 = (listOf(bestServer) + aliveServers.filter { it.id != bestServer?.id }.take(19))
+prefs.saveTopServers(top20)
+topServers = top20
+                    prefs.saveTopServers(top20)
+                    topServers = top20
                 }
 
                 // Final check: use pingChunk (real network test) instead of pingOnly
@@ -167,8 +169,9 @@ class MeowVpnService : VpnService() {
                 Log.i(TAG, "Restarting Xray with Balancer to initialize observatory...")
                 XrayEngine.stop()
                 
-                updateNotification("Connecting...", 100)
-                val started = XrayEngine.startWithBalancer(topServers)
+                val lanShareEnabled = prefs.isLanShareEnabled()
+                val lanSharePassword = prefs.getLanSharePassword()
+                val started = XrayEngine.startWithBalancer(topServers, lanShareEnabled, lanSharePassword)
                 
                 if (started) {
                     withContext(Dispatchers.Main) {

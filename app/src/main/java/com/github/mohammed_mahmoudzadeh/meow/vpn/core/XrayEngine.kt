@@ -24,11 +24,11 @@ object XrayEngine {
         }
     }
 
-    fun startWithBalancer(servers: List<ServerConfig>): Boolean {
+    fun startWithBalancer(servers: List<ServerConfig>, lanShareEnabled: Boolean = false, lanSharePassword: String? = null): Boolean {
         return try {
             if (servers.isEmpty()) return false
             
-            val configJson = XrayConfigBuilder.buildWithBalancer(servers)
+            val configJson = XrayConfigBuilder.buildWithBalancer(servers, lanShareEnabled, lanSharePassword)
             val requestJson = """{"apiVersion":3,"method":"runXray","payload":{"xrayJson":${escapeJson(configJson)}}}"""
             val response = LibXray.invoke(requestJson)
             Log.i(TAG, "Start with Balancer response: $response")

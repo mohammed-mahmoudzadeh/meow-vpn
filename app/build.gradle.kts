@@ -37,12 +37,6 @@ android {
     }
 }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
-}
-
 dependencies {
     implementation(files("libs/libXray.aar"))
     implementation(files("libs/hev-socks5-tunnel.aar"))

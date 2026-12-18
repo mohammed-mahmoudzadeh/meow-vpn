@@ -5,6 +5,7 @@ import org.json.JSONObject
 
 object XrayConfigBuilder {
     private const val SOCKS_PORT = 10808
+    private const val LAN_SHARE_PORT = 1080
 
     fun build(server: ServerConfig): String {
         val root = JSONObject()
@@ -70,7 +71,6 @@ object XrayConfigBuilder {
 
         outbounds.put(outbound)
 
-        // Block all fallback traffic — no direct leak
         val blackhole = JSONObject()
         blackhole.put("tag", "block")
         blackhole.put("protocol", "blackhole")
@@ -81,7 +81,7 @@ object XrayConfigBuilder {
         return root.toString()
     }
 
-    fun buildWithBalancer(servers: List<ServerConfig>): String {
+    fun buildWithBalancer(servers: List<ServerConfig>, lanShareEnabled: Boolean, lanSharePassword: String?): String {
         val root = JSONObject()
 
         val log = JSONObject()
@@ -98,6 +98,27 @@ object XrayConfigBuilder {
         inboundSettings.put("udp", true)
         inbound.put("settings", inboundSettings)
         inbounds.put(inbound)
+
+        // LAN Share inbound (SOCKS5 on port 1080 with password auth)
+        if (lanShareEnabled && !lanSharePassword.isNullOrEmpty()) {
+            val lanInbound = JSONObject()
+            lanInbound.put("tag", "socks-lan")
+            lanInbound.put("listen", "0.0.0.0")
+            lanInbound.put("port", LAN_SHARE_PORT)
+            lanInbound.put("protocol", "socks")
+            val lanSettings = JSONObject()
+            lanSettings.put("auth", "password")
+            lanSettings.put("udp", true)
+            val accountsArray = JSONArray()
+            val account = JSONObject()
+            account.put("user", "meow")
+            account.put("pass", lanSharePassword)
+            accountsArray.put(account)
+            lanSettings.put("accounts", accountsArray)
+            lanInbound.put("settings", lanSettings)
+            inbounds.put(lanInbound)
+        }
+
         root.put("inbounds", inbounds)
 
         val outbounds = JSONArray()
@@ -151,7 +172,6 @@ object XrayConfigBuilder {
             outbounds.put(outbound)
         }
 
-        // Block all fallback traffic — no direct leak
         val blackhole = JSONObject()
         blackhole.put("tag", "block")
         blackhole.put("protocol", "blackhole")
