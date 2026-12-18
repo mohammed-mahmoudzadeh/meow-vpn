@@ -35,6 +35,9 @@ class MeowVpnService : VpnService() {
         const val ACTION_START = "com.github.mohammed_mahmoudzadeh.meow.vpn.START"
         const val ACTION_STOP = "com.github.mohammed_mahmoudzadeh.meow.vpn.STOP"
 
+        private const val TUN_MTU = 1500
+        private const val TUN_IPV4 = "10.10.14.1"
+
         private const val TEST_SUBSCRIPTION_URL = "https://example.com/sub"
 
         @Volatile
@@ -45,6 +48,9 @@ class MeowVpnService : VpnService() {
     private var tunFd: ParcelFileDescriptor? = null
     private var hevConfigFile: File? = null
     private lateinit var prefs: ServerPreferences
+
+    @Volatile
+    private var startJob: Job? = null
 
     private val job = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.IO + job)
@@ -71,12 +77,12 @@ class MeowVpnService : VpnService() {
     }
 
     private fun startVpn() {
-        if (isRunning) {
-            Log.w(TAG, "VPN is already running")
+        if (isRunning || startJob?.isActive == true) {
+            Log.w(TAG, "VPN is already running or starting")
             return
         }
 
-        serviceScope.launch {
+        startJob = serviceScope.launch {
             try {
                 updateNotification("Loading servers...", 0)
                 var servers = prefs.loadServers()
@@ -148,8 +154,6 @@ class MeowVpnService : VpnService() {
 
                     if (bestServer == null) bestServer = aliveServers.first()
                     val top20 = (listOf(bestServer) + aliveServers.filter { it.id != bestServer?.id }.take(19))
-prefs.saveTopServers(top20)
-topServers = top20
                     prefs.saveTopServers(top20)
                     topServers = top20
                 }
@@ -183,6 +187,8 @@ topServers = top20
                     withContext(Dispatchers.Main) { cleanupAfterFailure() }
                 }
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error in startVpn", e)
                 withContext(Dispatchers.Main) { cleanupAfterFailure() }
@@ -194,11 +200,11 @@ topServers = top20
         try {
             val builder = Builder()
             builder.setSession("MeowVPN")
-            builder.addAddress("10.10.14.1", 32)
+            builder.addAddress(TUN_IPV4, 32)
             builder.addRoute("0.0.0.0", 0)
             builder.addAddress("fc00::1", 128)
             builder.addRoute("::", 0)
-            builder.setMtu(8500)
+            builder.setMtu(TUN_MTU)
             builder.addDnsServer("1.1.1.1")
             builder.addDnsServer("8.8.8.8")
             builder.setBlocking(true)
@@ -212,7 +218,7 @@ topServers = top20
             tunFd = pfd
 
             val configFile = File(filesDir, "hev-config.yml")
-            configFile.writeText(HevConfigBuilder.build(8500, "10.10.14.1"))
+            configFile.writeText(HevConfigBuilder.build(TUN_MTU, TUN_IPV4))
             hevConfigFile = configFile
 
             if (!HevTunnel.start(configFile, pfd.fd)) {
@@ -254,6 +260,8 @@ topServers = top20
 
     private fun stopVpn() {
         Log.i(TAG, "Stopping VPN")
+        startJob?.cancel()
+        startJob = null
         HevTunnel.stop()
         XrayEngine.stop()
 
