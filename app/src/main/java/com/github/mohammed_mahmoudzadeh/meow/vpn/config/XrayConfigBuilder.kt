@@ -53,26 +53,14 @@ object XrayConfigBuilder {
         val user = JSONObject()
         user.put("id", server.uuid)
         user.put("encryption", "none")
-        if (!server.flow.isNullOrEmpty()) user.put("flow", server.flow)
+        if (!server.flow.isNullOrEmpty() && server.network == "tcp") user.put("flow", server.flow)
         usersArray.put(user)
         vnext.put("users", usersArray)
         vnextArray.put(vnext)
         settings.put("vnext", vnextArray)
         outbound.put("settings", settings)
 
-        val streamSettings = JSONObject()
-        streamSettings.put("network", server.network)
-        if (server.security != null) streamSettings.put("security", server.security)
-        if (server.security == "reality") {
-            val realitySettings = JSONObject()
-            realitySettings.put("serverName", server.sni ?: "")
-            realitySettings.put("fingerprint", server.fingerprint ?: "chrome")
-            realitySettings.put("publicKey", server.publicKey ?: "")
-            realitySettings.put("shortId", server.shortId ?: "")
-            realitySettings.put("spiderX", "/")
-            streamSettings.put("realitySettings", realitySettings)
-        }
-        outbound.put("streamSettings", streamSettings)
+        outbound.put("streamSettings", buildStreamSettings(server))
 
         val mux = JSONObject()
         mux.put("enabled", true)
@@ -91,6 +79,76 @@ object XrayConfigBuilder {
         root.put("outbounds", outbounds)
 
         return root.toString()
+    }
+
+    /** Transport + security part of a VLESS outbound (tcp / ws / grpc / httpupgrade / xhttp, reality / tls). */
+    private fun buildStreamSettings(server: ServerConfig): JSONObject {
+        val stream = JSONObject()
+        stream.put("network", server.network)
+
+        val security = server.security
+        if (!security.isNullOrEmpty()) stream.put("security", security)
+
+        when (security) {
+            "reality" -> {
+                val reality = JSONObject()
+                reality.put("serverName", server.sni ?: "")
+                reality.put("fingerprint", server.fingerprint ?: "chrome")
+                reality.put("publicKey", server.publicKey ?: "")
+                reality.put("shortId", server.shortId ?: "")
+                reality.put("spiderX", server.spiderX ?: "/")
+                stream.put("realitySettings", reality)
+            }
+            "tls" -> {
+                val tls = JSONObject()
+                tls.put("serverName", server.sni ?: server.host ?: server.address)
+                tls.put("fingerprint", server.fingerprint ?: "chrome")
+                val alpn = server.alpn?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+                if (alpn.isNotEmpty()) {
+                    val array = JSONArray()
+                    alpn.forEach { array.put(it) }
+                    tls.put("alpn", array)
+                }
+                stream.put("tlsSettings", tls)
+            }
+        }
+
+        when (server.network) {
+            "ws" -> {
+                val ws = JSONObject()
+                ws.put("path", server.path ?: "/")
+                val host = server.host ?: server.sni
+                if (!host.isNullOrEmpty()) {
+                    ws.put("host", host)
+                    ws.put("headers", JSONObject().put("Host", host))
+                }
+                stream.put("wsSettings", ws)
+            }
+            "grpc" -> {
+                val grpc = JSONObject()
+                grpc.put("serviceName", server.serviceName ?: server.path ?: "")
+                grpc.put("multiMode", server.mode == "multi")
+                val authority = server.host ?: server.sni
+                if (!authority.isNullOrEmpty()) grpc.put("authority", authority)
+                stream.put("grpcSettings", grpc)
+            }
+            "httpupgrade" -> {
+                val upgrade = JSONObject()
+                upgrade.put("path", server.path ?: "/")
+                val host = server.host ?: server.sni
+                if (!host.isNullOrEmpty()) upgrade.put("host", host)
+                stream.put("httpupgradeSettings", upgrade)
+            }
+            "xhttp" -> {
+                val xhttp = JSONObject()
+                xhttp.put("path", server.path ?: "/")
+                val host = server.host ?: server.sni
+                if (!host.isNullOrEmpty()) xhttp.put("host", host)
+                xhttp.put("mode", server.mode ?: "auto")
+                stream.put("xhttpSettings", xhttp)
+            }
+        }
+        return stream
     }
 
     fun buildWithBalancer(
@@ -164,26 +222,14 @@ object XrayConfigBuilder {
             val user = JSONObject()
             user.put("id", server.uuid)
             user.put("encryption", "none")
-            if (!server.flow.isNullOrEmpty()) user.put("flow", server.flow)
+            if (!server.flow.isNullOrEmpty() && server.network == "tcp") user.put("flow", server.flow)
             usersArray.put(user)
             vnext.put("users", usersArray)
             vnextArray.put(vnext)
             settings.put("vnext", vnextArray)
             outbound.put("settings", settings)
 
-            val streamSettings = JSONObject()
-            streamSettings.put("network", server.network)
-            if (server.security != null) streamSettings.put("security", server.security)
-            if (server.security == "reality") {
-                val realitySettings = JSONObject()
-                realitySettings.put("serverName", server.sni ?: "")
-                realitySettings.put("fingerprint", server.fingerprint ?: "chrome")
-                realitySettings.put("publicKey", server.publicKey ?: "")
-                realitySettings.put("shortId", server.shortId ?: "")
-                realitySettings.put("spiderX", "/")
-                streamSettings.put("realitySettings", realitySettings)
-            }
-            outbound.put("streamSettings", streamSettings)
+            outbound.put("streamSettings", buildStreamSettings(server))
 
             val mux = JSONObject()
             mux.put("enabled", true)

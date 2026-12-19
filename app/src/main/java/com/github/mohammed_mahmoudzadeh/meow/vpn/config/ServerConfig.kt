@@ -18,5 +18,8 @@ data class ServerConfig(
     val network: String = "tcp",
     val path: String? = null,
     val host: String? = null,
-    val mode: String? = null
+    val mode: String? = null,
+    val alpn: String? = null,
+    val serviceName: String? = null,
+    val spiderX: String? = null
 )
