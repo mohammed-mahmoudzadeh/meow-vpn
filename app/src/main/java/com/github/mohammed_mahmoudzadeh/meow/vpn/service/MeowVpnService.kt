@@ -3,6 +3,7 @@ package com.github.mohammed_mahmoudzadeh.meow.vpn.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -11,7 +12,9 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.R
@@ -45,15 +48,34 @@ class MeowVpnService : VpnService() {
 
         private const val TEST_SUBSCRIPTION_URL = "https://example.com/sub"
 
-        /** Called on the main thread whenever [isRunning] or the LAN share state changes. */
-        @Volatile
-        var onStateChanged: (() -> Unit)? = null
+        private val stateListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
 
         private val mainHandler = Handler(Looper.getMainLooper())
 
-        private fun notifyStateChanged() {
-            mainHandler.post { onStateChanged?.invoke() }
+        /** Listeners run on the main thread whenever the connection or LAN share state changes. */
+        fun addStateListener(listener: () -> Unit) {
+            stateListeners.add(listener)
         }
+
+        fun removeStateListener(listener: () -> Unit) {
+            stateListeners.remove(listener)
+        }
+
+        private fun notifyStateChanged() {
+            mainHandler.post { stateListeners.forEach { it() } }
+        }
+
+        /** True while servers are being tested and the tunnel is being brought up. */
+        @Volatile
+        var isStarting: Boolean = false
+            private set(value) {
+                field = value
+                notifyStateChanged()
+            }
+
+        /** Connected or connecting; background work must not touch the shared Xray core then. */
+        val isBusy: Boolean
+            get() = isRunning || isStarting
 
         @Volatile
         var isRunning: Boolean = false
@@ -119,7 +141,18 @@ class MeowVpnService : VpnService() {
                 return START_STICKY
             }
             else -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Connecting...", 0))
+                try {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        buildNotification(if (isRunning) "Connected" else "Connecting...", 0)
+                    )
+                } catch (e: Exception) {
+                    // e.g. ForegroundServiceStartNotAllowedException when the system restarts us
+                    // from the background on Android 12+.
+                    Log.e(TAG, "Could not start foreground service", e)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startVpn()
                 return START_STICKY
             }
@@ -132,6 +165,7 @@ class MeowVpnService : VpnService() {
             return
         }
 
+        isStarting = true
         startJob = serviceScope.launch {
             try {
                 updateNotification("Loading servers...", 0)
@@ -219,6 +253,11 @@ class MeowVpnService : VpnService() {
                     return@launch
                 }
 
+                // Put the servers that just answered first (fastest first). The first one is the
+                // balancer's fallback, so it must not be a server that is currently down.
+                val aliveNow = finalCheck.filter { it.second > 0 }.sortedBy { it.second }.map { it.first }
+                topServers = aliveNow + topServers.filter { s -> aliveNow.none { it.id == s.id } }
+
                 // Restart Xray with Balancer to initialize observatory
                 Log.i(TAG, "Restarting Xray with Balancer to initialize observatory...")
                 XrayEngine.stop()
@@ -246,6 +285,8 @@ class MeowVpnService : VpnService() {
             } catch (e: Exception) {
                 Log.e(TAG, "Error in startVpn", e)
                 withContext(Dispatchers.Main) { cleanupAfterFailure() }
+            } finally {
+                isStarting = false
             }
         }
     }
@@ -314,7 +355,7 @@ class MeowVpnService : VpnService() {
             tunFd = pfd
 
             val configFile = File(filesDir, "hev-config.yml")
-            configFile.writeText(HevConfigBuilder.build(TUN_MTU, TUN_IPV4))
+            configFile.writeText(HevConfigBuilder.build(TUN_MTU, TUN_IPV4, File(filesDir, "hev.log").absolutePath))
             hevConfigFile = configFile
 
             if (!HevTunnel.start(configFile, pfd.fd)) {
@@ -346,10 +387,16 @@ class MeowVpnService : VpnService() {
     }
 
     private fun scheduleBackgroundPinger() {
-        val request = PeriodicWorkRequestBuilder<BackgroundPingerWorker>(30, TimeUnit.MINUTES).build()
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true)
+            .build()
+        val request = PeriodicWorkRequestBuilder<BackgroundPingerWorker>(30, TimeUnit.MINUTES)
+            .setConstraints(constraints)
+            .build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "MeowVpnPinger",
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
     }
@@ -411,7 +458,11 @@ class MeowVpnService : VpnService() {
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_vpn_tile)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(0, "Disconnect", stopPendingIntent())
 
         if (progress in 1..99) {
             builder.setProgress(100, progress, false)
@@ -419,6 +470,14 @@ class MeowVpnService : VpnService() {
         }
 
         return builder.build()
+    }
+
+    private fun stopPendingIntent(): PendingIntent {
+        val intent = Intent(this, MeowVpnService::class.java).setAction(ACTION_STOP)
+        return PendingIntent.getService(
+            this, 0, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
     }
 
     private fun updateNotification(text: String, progress: Int = 0) {

@@ -20,7 +20,7 @@ object ShareLinkParser {
         try {
             val uri = Uri.parse(link)
             val uuid = uri.userInfo ?: return null
-            val address = uri.host ?: return null
+            val address = uri.host?.trim('[', ']') ?: return null
             val port = if (uri.port != -1) uri.port else 443
             val remark = if (uri.fragment != null) Uri.decode(uri.fragment) else "Unnamed"
 

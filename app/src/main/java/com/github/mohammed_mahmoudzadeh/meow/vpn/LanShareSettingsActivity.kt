@@ -12,11 +12,15 @@ import android.view.View
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.doOnLayout
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.LanShareManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.prefs.ServerPreferences
 import com.github.mohammed_mahmoudzadeh.meow.vpn.service.MeowVpnService
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.materialswitch.MaterialSwitch
+
+/** Keeps the content a comfortable width on tablets, foldables and landscape. */
+private const val MAX_CONTENT_WIDTH_DP = 560
 
 class LanShareSettingsActivity : AppCompatActivity() {
 
@@ -37,6 +41,7 @@ class LanShareSettingsActivity : AppCompatActivity() {
     private lateinit var textPassword: TextView
     private lateinit var credentialViews: List<View>
 
+    private val stateListener: () -> Unit = { render() }
     private var syncingSwitches = false
     private var pulse: ObjectAnimator? = null
     private var currentAddress: String? = null
@@ -67,6 +72,16 @@ class LanShareSettingsActivity : AppCompatActivity() {
             findViewById(R.id.dividerPass),
             findViewById(R.id.rowPassword)
         )
+
+        val content = findViewById<View>(R.id.contentRoot)
+        val maxContentWidth = (MAX_CONTENT_WIDTH_DP * resources.displayMetrics.density).toInt()
+        findViewById<View>(R.id.scrollRoot).doOnLayout { root ->
+            val base = content.paddingLeft
+            val extra = ((root.width - 2 * base - maxContentWidth) / 2).coerceAtLeast(0)
+            if (extra > 0) {
+                content.setPadding(base + extra, content.paddingTop, base + extra, content.paddingBottom)
+            }
+        }
 
         findViewById<View>(R.id.buttonBack).setOnClickListener { finish() }
         findViewById<View>(R.id.cardToggle).setOnClickListener { switchLanShare.toggle() }
@@ -106,12 +121,12 @@ class LanShareSettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         // Refresh instantly when the VPN connects/disconnects (e.g. from the Quick Settings tile).
-        MeowVpnService.onStateChanged = { render() }
+        MeowVpnService.addStateListener(stateListener)
         render()
     }
 
     override fun onPause() {
-        MeowVpnService.onStateChanged = null
+        MeowVpnService.removeStateListener(stateListener)
         setPulsing(false)
         super.onPause()
     }

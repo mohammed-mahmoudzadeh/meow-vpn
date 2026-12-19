@@ -7,11 +7,18 @@ import androidx.work.WorkerParameters
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.ServerConfig
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.XrayEngine
 import com.github.mohammed_mahmoudzadeh.meow.vpn.prefs.ServerPreferences
+import com.github.mohammed_mahmoudzadeh.meow.vpn.service.MeowVpnService
 
 class BackgroundPingerWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     private val tag = "BackgroundPinger"
 
     override suspend fun doWork(): Result {
+        // Xray is a single shared core: stopping/starting it here would kill a live VPN session.
+        if (MeowVpnService.isBusy) {
+            Log.i(tag, "VPN is active or starting; skipping background ping test.")
+            return Result.success()
+        }
+
         Log.i(tag, "Starting background ping test...")
         val prefs = ServerPreferences(applicationContext)
         
@@ -26,6 +33,7 @@ class BackgroundPingerWorker(appContext: Context, params: WorkerParameters) : Co
         // Ping all servers in chunks of 10 (using the new pingChunk function)
         val chunks = allServers.chunked(10)
         for (chunk in chunks) {
+            if (MeowVpnService.isBusy) return Result.success()
             // We can pass a shorter timeout for background tasks to save resources
             val results = XrayEngine.pingChunk(chunk, timeoutSeconds = 5)
             aliveServers.addAll(results.filter { it.second > 0 }.map { it.first })
@@ -44,6 +52,7 @@ class BackgroundPingerWorker(appContext: Context, params: WorkerParameters) : Co
         var bestSpeed = 0.0
 
         for (server in serversToSpeedTest) {
+            if (MeowVpnService.isBusy) return Result.success()
             XrayEngine.stop()
             if (XrayEngine.start(server)) {
                 val speed = DownloadTester.testSpeed()
@@ -52,7 +61,8 @@ class BackgroundPingerWorker(appContext: Context, params: WorkerParameters) : Co
                     bestServer = server
                 }
             }
-            XrayEngine.stop()
+            // The VPN may have started meanwhile; don't stop the core it is now using.
+            if (!MeowVpnService.isBusy) XrayEngine.stop()
         }
 
         if (bestServer != null) {

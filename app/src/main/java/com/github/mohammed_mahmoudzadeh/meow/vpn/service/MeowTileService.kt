@@ -12,15 +12,31 @@ import com.github.mohammed_mahmoudzadeh.meow.vpn.VpnPermissionActivity
 class MeowTileService : TileService() {
     private val tag = "MeowTileService"
 
+    private val stateListener: () -> Unit = { updateTileState() }
+
     override fun onStartListening() {
         super.onStartListening()
+        MeowVpnService.addStateListener(stateListener)
         updateTileState()
+    }
+
+    override fun onStopListening() {
+        MeowVpnService.removeStateListener(stateListener)
+        super.onStopListening()
     }
 
     override fun onClick() {
         super.onClick()
+        // Starting needs the unlocked device (it may have to show the VPN permission dialog).
+        if (isLocked) {
+            unlockAndRun { toggle() }
+        } else {
+            toggle()
+        }
+    }
 
-        if (MeowVpnService.isRunning) {
+    private fun toggle() {
+        if (MeowVpnService.isBusy) {
             stopVpn()
         } else {
             startVpn()
@@ -30,16 +46,30 @@ class MeowTileService : TileService() {
     private fun startVpn() {
         val intent = VpnService.prepare(this)
         if (intent != null) {
-            val permissionIntent = Intent(this, VpnPermissionActivity::class.java)
-            permissionIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(permissionIntent)
-            Log.i(tag, "Launching VpnPermissionActivity for permission")
+            launchPermissionActivity()
         } else {
             val serviceIntent = Intent(this, MeowVpnService::class.java).apply {
                 action = MeowVpnService.ACTION_START
             }
             startForegroundService(serviceIntent)
             updateTileState()
+        }
+    }
+
+    private fun launchPermissionActivity() {
+        val permissionIntent = Intent(this, VpnPermissionActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        Log.i(tag, "Launching VpnPermissionActivity for permission")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // The Intent overload throws on Android 14+.
+            val pending = PendingIntent.getActivity(
+                this, 0, permissionIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            startActivityAndCollapse(pending)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(permissionIntent)
         }
     }
 
@@ -53,12 +83,19 @@ class MeowTileService : TileService() {
 
     private fun updateTileState() {
         val tile = qsTile ?: return
-        if (MeowVpnService.isRunning) {
-            tile.state = Tile.STATE_ACTIVE
-            tile.label = "Meow VPN (On)"
-        } else {
-            tile.state = Tile.STATE_INACTIVE
-            tile.label = "Meow VPN (Off)"
+        when {
+            MeowVpnService.isRunning -> {
+                tile.state = Tile.STATE_ACTIVE
+                tile.label = "Meow VPN (On)"
+            }
+            MeowVpnService.isStarting -> {
+                tile.state = Tile.STATE_ACTIVE
+                tile.label = "Meow VPN (Connecting…)"
+            }
+            else -> {
+                tile.state = Tile.STATE_INACTIVE
+                tile.label = "Meow VPN (Off)"
+            }
         }
         tile.updateTile()
     }

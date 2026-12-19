@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object XrayConfigBuilder {
-    private const val SOCKS_PORT = 10808
+    const val SOCKS_PORT = 10808
     private const val LAN_SHARE_PORT = LanShareManager.PORT
 
     private val LAN_SOURCES = listOf(
@@ -102,7 +102,7 @@ object XrayConfigBuilder {
         val root = JSONObject()
 
         val log = JSONObject()
-        log.put("loglevel", "debug")
+        log.put("loglevel", "warning")
         root.put("log", log)
 
         val inbounds = JSONArray()
@@ -246,7 +246,8 @@ object XrayConfigBuilder {
         val balancerSelectorArray = JSONArray()
         for (tag in serverTags) balancerSelectorArray.put(tag)
         balancer.put("selector", balancerSelectorArray)
-        balancer.put("fallbackTag", "block")
+        // Until the observatory has results, use the best (first) server instead of dropping traffic.
+        serverTags.firstOrNull()?.let { balancer.put("fallbackTag", it) }
 
         val strategy = JSONObject()
         strategy.put("type", "leastLoad")

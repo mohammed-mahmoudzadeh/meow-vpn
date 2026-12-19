@@ -29,28 +29,38 @@ object LanShareManager {
      * While the VPN is up, `activeNetwork` is the VPN itself (tun, 10.10.14.1), which is
      * useless to other devices, so we look at the underlying Wi-Fi / Ethernet networks instead.
      */
+    @Suppress("DEPRECATION") // allNetworks is deprecated on API 31+ but still the simplest snapshot
     fun getLocalIpAddress(context: Context): String? {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null) {
+            try {
+                for (network in cm.allNetworks) {
+                    val caps = cm.getNetworkCapabilities(network) ?: continue
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                    val isLan = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    if (!isLan) continue
 
-        for (network in cm.allNetworks) {
-            val caps = cm.getNetworkCapabilities(network) ?: continue
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-            val isLan = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-            if (!isLan) continue
-
-            val props = cm.getLinkProperties(network) ?: continue
-            val ip = props.linkAddresses
-                .map { it.address }
-                .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-            if (ip != null) return ip.hostAddress
+                    val props = cm.getLinkProperties(network) ?: continue
+                    val ip = props.linkAddresses
+                        .map { it.address }
+                        .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+                    if (ip != null) return ip.hostAddress
+                }
+            } catch (e: Exception) {
+                // SecurityException / stale network handles on some OEM builds: use the fallback.
+            }
         }
 
         // Hotspot interfaces are not exposed as a Network, so scan the interfaces directly.
-        return NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            .filter { it.isUp && !it.isLoopback && !it.name.startsWith("tun") && !it.name.startsWith("rmnet") }
-            .flatMap { it.inetAddresses.toList() }
-            .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
-            ?.hostAddress
+        return try {
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { it.isUp && !it.isLoopback && !it.name.startsWith("tun") && !it.name.startsWith("rmnet") }
+                .flatMap { it.inetAddresses.toList() }
+                .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
+                ?.hostAddress
+        } catch (e: Exception) {
+            null
+        }
     }
 }

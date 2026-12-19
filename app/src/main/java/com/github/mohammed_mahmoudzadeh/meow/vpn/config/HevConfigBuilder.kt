@@ -1,9 +1,9 @@
 package com.github.mohammed_mahmoudzadeh.meow.vpn.config
 
 object HevConfigBuilder {
-    private const val SOCKS_PORT = 10808
+    private const val SOCKS_PORT = XrayConfigBuilder.SOCKS_PORT
 
-    fun build(mtu: Int, tunIp: String): String {
+    fun build(mtu: Int, tunIp: String, logFilePath: String): String {
         return """
             tunnel:
               name: tun0
@@ -27,8 +27,8 @@ object HevConfigBuilder {
               connect-timeout: 10000
               read-write-timeout: 60000
               limit-nofile: 65535
-              log-level: debug
-              log-file: /data/user/0/com.github.mohammed_mahmoudzadeh.meow.vpn/files/hev.log
+              log-level: warn
+              log-file: '$logFilePath'
               pid-file: null
         """.trimIndent()
     }

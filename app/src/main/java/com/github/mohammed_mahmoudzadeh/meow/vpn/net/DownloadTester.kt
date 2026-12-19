@@ -1,7 +1,10 @@
 package com.github.mohammed_mahmoudzadeh.meow.vpn.net
 
 import android.util.Log
+import com.github.mohammed_mahmoudzadeh.meow.vpn.config.XrayConfigBuilder
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 
 object DownloadTester {
@@ -10,14 +13,18 @@ object DownloadTester {
 
     fun testSpeed(): Double {
         return try {
-            val startTime = System.currentTimeMillis()
+            val startTime = System.nanoTime()
             val url = URL(TEST_URL)
-            val connection = url.openConnection() as HttpURLConnection
+            // Xray runs a local SOCKS inbound for the server under test; measure through it,
+            // otherwise every server would be scored by the direct connection.
+            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", XrayConfigBuilder.SOCKS_PORT))
+            val connection = url.openConnection(proxy) as HttpURLConnection
             connection.connectTimeout = 3000
             connection.readTimeout = 3000
             connection.requestMethod = "GET"
 
             var bytesRead = 0
+            connection.useCaches = false
             connection.inputStream.use { input ->
                 val buffer = ByteArray(1024)
                 var len: Int
@@ -26,8 +33,7 @@ object DownloadTester {
                 }
             }
 
-            val endTime = System.currentTimeMillis()
-            val timeTakenMs = endTime - startTime
+            val timeTakenMs = (System.nanoTime() - startTime) / 1_000_000
             
             if (timeTakenMs > 0) {
                 val speedKBps = (bytesRead.toDouble() / 1024.0) / (timeTakenMs.toDouble() / 1000.0)
