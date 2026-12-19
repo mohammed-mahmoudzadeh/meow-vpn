@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -35,14 +37,46 @@ class MeowVpnService : VpnService() {
         const val ACTION_START = "com.github.mohammed_mahmoudzadeh.meow.vpn.START"
         const val ACTION_STOP = "com.github.mohammed_mahmoudzadeh.meow.vpn.STOP"
 
+        /** Re-applies the LAN sharing settings to a running VPN without disconnecting it. */
+        const val ACTION_APPLY_LAN = "com.github.mohammed_mahmoudzadeh.meow.vpn.APPLY_LAN"
+
         private const val TUN_MTU = 1500
         private const val TUN_IPV4 = "10.10.14.1"
 
         private const val TEST_SUBSCRIPTION_URL = "https://example.com/sub"
 
+        /** Called on the main thread whenever [isRunning] or the LAN share state changes. */
+        @Volatile
+        var onStateChanged: (() -> Unit)? = null
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        private fun notifyStateChanged() {
+            mainHandler.post { onStateChanged?.invoke() }
+        }
+
         @Volatile
         var isRunning: Boolean = false
-            private set
+            private set(value) {
+                field = value
+                notifyStateChanged()
+            }
+
+        /** True only if the running Xray instance was started with the LAN SOCKS inbound. */
+        @Volatile
+        var lanShareActive: Boolean = false
+            private set(value) {
+                field = value
+                notifyStateChanged()
+            }
+
+        /** Whether the running LAN inbound requires the username/password. */
+        @Volatile
+        var lanShareAuthApplied: Boolean = true
+            private set(value) {
+                field = value
+                notifyStateChanged()
+            }
     }
 
     private var tunFd: ParcelFileDescriptor? = null
@@ -51,6 +85,13 @@ class MeowVpnService : VpnService() {
 
     @Volatile
     private var startJob: Job? = null
+
+    @Volatile
+    private var lanApplyJob: Job? = null
+
+    /** The servers the running Xray instance was started with. */
+    @Volatile
+    private var activeServers: List<ServerConfig> = emptyList()
 
     private val job = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.IO + job)
@@ -67,6 +108,15 @@ class MeowVpnService : VpnService() {
             ACTION_STOP -> {
                 stopVpn()
                 return START_NOT_STICKY
+            }
+            ACTION_APPLY_LAN -> {
+                if (isRunning) {
+                    applyLanShare()
+                } else if (startJob?.isActive != true) {
+                    // Nothing to apply to; don't leave an idle service behind.
+                    stopSelf()
+                }
+                return START_STICKY
             }
             else -> {
                 startForeground(NOTIFICATION_ID, buildNotification("Connecting...", 0))
@@ -175,7 +225,11 @@ class MeowVpnService : VpnService() {
                 
                 val lanShareEnabled = prefs.isLanShareEnabled()
                 val lanSharePassword = prefs.getLanSharePassword()
-                val started = XrayEngine.startWithBalancer(topServers, lanShareEnabled, lanSharePassword)
+                val lanShareAuth = prefs.isLanShareAuthRequired()
+                val started = XrayEngine.startWithBalancer(topServers, lanShareEnabled, lanSharePassword, lanShareAuth)
+                lanShareActive = started && lanShareEnabled && (!lanShareAuth || !lanSharePassword.isNullOrEmpty())
+                lanShareAuthApplied = lanShareAuth
+                if (started) activeServers = topServers
                 
                 if (started) {
                     withContext(Dispatchers.Main) {
@@ -192,6 +246,48 @@ class MeowVpnService : VpnService() {
             } catch (e: Exception) {
                 Log.e(TAG, "Error in startVpn", e)
                 withContext(Dispatchers.Main) { cleanupAfterFailure() }
+            }
+        }
+    }
+
+    /**
+     * Restarts only the Xray core with the current LAN sharing preferences. The TUN interface and
+     * the tunnel stay up, so the user is not disconnected (connections blip for a moment).
+     */
+    private fun applyLanShare() {
+        val previous = lanApplyJob
+        lanApplyJob = serviceScope.launch {
+            previous?.join()
+            val servers = activeServers
+            if (!isRunning || servers.isEmpty()) return@launch
+
+            val enabled = prefs.isLanShareEnabled()
+            val password = prefs.getLanSharePassword()
+            val auth = prefs.isLanShareAuthRequired()
+
+            XrayEngine.stop()
+            var ok = XrayEngine.startWithBalancer(servers, enabled, password, auth)
+            var lanOn = ok && enabled && (!auth || !password.isNullOrEmpty())
+            if (!ok) {
+                Log.e(TAG, "Xray failed to restart with LAN sharing; retrying without it")
+                ok = XrayEngine.startWithBalancer(servers)
+                lanOn = false
+            }
+
+            if (!isRunning) {
+                // The VPN was stopped while we were restarting; don't leave Xray running.
+                XrayEngine.stop()
+                return@launch
+            }
+
+            withContext(Dispatchers.Main) {
+                if (ok) {
+                    lanShareAuthApplied = auth
+                    lanShareActive = lanOn
+                } else {
+                    Log.e(TAG, "Xray could not be restarted; stopping VPN")
+                    cleanupAfterFailure()
+                }
             }
         }
     }
@@ -262,6 +358,9 @@ class MeowVpnService : VpnService() {
         Log.i(TAG, "Stopping VPN")
         startJob?.cancel()
         startJob = null
+        lanApplyJob?.cancel()
+        lanApplyJob = null
+        activeServers = emptyList()
         HevTunnel.stop()
         XrayEngine.stop()
 
@@ -271,6 +370,7 @@ class MeowVpnService : VpnService() {
         hevConfigFile = null
 
         isRunning = false
+        lanShareActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -281,6 +381,7 @@ class MeowVpnService : VpnService() {
         tunFd?.close()
         tunFd = null
         isRunning = false
+        lanShareActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
