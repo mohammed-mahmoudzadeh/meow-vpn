@@ -14,6 +14,7 @@ class ServerPreferences(context: Context) {
     private val subscriptionUrlKey = "subscription_url"
     private val lanShareEnabledKey = "lan_share_enabled"
     private val lanSharePasswordKey = "lan_share_password"
+    private val lanShareAuthKey = "lan_share_auth_required"
 
     fun saveServers(servers: List<ServerConfig>) {
         prefs.edit().putString(serversKey, gson.toJson(servers)).apply()
@@ -58,6 +59,14 @@ class ServerPreferences(context: Context) {
 
     fun isLanShareEnabled(): Boolean {
         return prefs.getBoolean(lanShareEnabledKey, false)
+    }
+
+    fun setLanShareAuthRequired(required: Boolean) {
+        prefs.edit().putBoolean(lanShareAuthKey, required).apply()
+    }
+
+    fun isLanShareAuthRequired(): Boolean {
+        return prefs.getBoolean(lanShareAuthKey, true)
     }
 
     fun setLanSharePassword(password: String) {

@@ -2,10 +2,15 @@ package com.github.mohammed_mahmoudzadeh.meow.vpn.net
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.security.SecureRandom
 
 object LanShareManager {
+    const val USERNAME = "meow"
+    const val PORT = 1080
+
     private const val PASSWORD_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
     private const val PASSWORD_LENGTH = 12
 
@@ -18,17 +23,34 @@ object LanShareManager {
         return sb.toString()
     }
 
+    /**
+     * Returns this device's IPv4 address on the local network.
+     *
+     * While the VPN is up, `activeNetwork` is the VPN itself (tun, 10.10.14.1), which is
+     * useless to other devices, so we look at the underlying Wi-Fi / Ethernet networks instead.
+     */
     fun getLocalIpAddress(context: Context): String? {
-        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val activeNetwork = connectivityManager.activeNetwork ?: return null
-        val linkProperties = connectivityManager.getLinkProperties(activeNetwork) ?: return null
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
-        for (linkAddress in linkProperties.linkAddresses) {
-            val address = linkAddress.address
-            if (address is Inet4Address && !address.isLoopbackAddress) {
-                return address.hostAddress
-            }
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            val isLan = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (!isLan) continue
+
+            val props = cm.getLinkProperties(network) ?: continue
+            val ip = props.linkAddresses
+                .map { it.address }
+                .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+            if (ip != null) return ip.hostAddress
         }
-        return null
+
+        // Hotspot interfaces are not exposed as a Network, so scan the interfaces directly.
+        return NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { it.isUp && !it.isLoopback && !it.name.startsWith("tun") && !it.name.startsWith("rmnet") }
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
+            ?.hostAddress
     }
 }

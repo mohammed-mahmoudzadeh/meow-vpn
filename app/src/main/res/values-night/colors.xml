@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="surface">#FF000000</color>
+    <color name="surface_container">#FF121212</color>
+    <color name="surface_container_highest">#FF262626</color>
+    <color name="on_surface">#FFF5F5F5</color>
+    <color name="on_surface_variant">#FF9A9A9A</color>
+    <color name="outline">#FF666666</color>
+    <color name="outline_variant">#FF262626</color>
+    <color name="accent">#FFF5F5F5</color>
+    <color name="on_accent">#FF0A0A0A</color>
+    <color name="secondary_container">#FF262626</color>
+    <color name="on_secondary_container">#FFF5F5F5</color>
+</resources>

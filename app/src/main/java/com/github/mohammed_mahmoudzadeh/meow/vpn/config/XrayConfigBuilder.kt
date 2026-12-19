@@ -1,11 +1,23 @@
 package com.github.mohammed_mahmoudzadeh.meow.vpn.config
 
+import com.github.mohammed_mahmoudzadeh.meow.vpn.net.LanShareManager
 import org.json.JSONArray
 import org.json.JSONObject
 
 object XrayConfigBuilder {
     private const val SOCKS_PORT = 10808
-    private const val LAN_SHARE_PORT = 1080
+    private const val LAN_SHARE_PORT = LanShareManager.PORT
+
+    private val LAN_SOURCES = listOf(
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "127.0.0.0/8",
+        "fc00::/7",
+        "fe80::/10",
+        "::1/128"
+    )
 
     fun build(server: ServerConfig): String {
         val root = JSONObject()
@@ -81,7 +93,12 @@ object XrayConfigBuilder {
         return root.toString()
     }
 
-    fun buildWithBalancer(servers: List<ServerConfig>, lanShareEnabled: Boolean, lanSharePassword: String?): String {
+    fun buildWithBalancer(
+        servers: List<ServerConfig>,
+        lanShareEnabled: Boolean,
+        lanSharePassword: String?,
+        lanShareRequireAuth: Boolean = true
+    ): String {
         val root = JSONObject()
 
         val log = JSONObject()
@@ -99,22 +116,28 @@ object XrayConfigBuilder {
         inbound.put("settings", inboundSettings)
         inbounds.put(inbound)
 
-        // LAN Share inbound (SOCKS5 on port 1080 with password auth)
-        if (lanShareEnabled && !lanSharePassword.isNullOrEmpty()) {
+        // LAN Share inbound (SOCKS5 on port 1080). Password auth is optional; without a password
+        // the routing rules below still restrict it to clients on private (LAN) addresses.
+        val lanShareInboundEnabled = lanShareEnabled && (!lanShareRequireAuth || !lanSharePassword.isNullOrEmpty())
+        if (lanShareInboundEnabled) {
             val lanInbound = JSONObject()
             lanInbound.put("tag", "socks-lan")
             lanInbound.put("listen", "0.0.0.0")
             lanInbound.put("port", LAN_SHARE_PORT)
             lanInbound.put("protocol", "socks")
             val lanSettings = JSONObject()
-            lanSettings.put("auth", "password")
             lanSettings.put("udp", true)
-            val accountsArray = JSONArray()
-            val account = JSONObject()
-            account.put("user", "meow")
-            account.put("pass", lanSharePassword)
-            accountsArray.put(account)
-            lanSettings.put("accounts", accountsArray)
+            if (lanShareRequireAuth) {
+                lanSettings.put("auth", "password")
+                val accountsArray = JSONArray()
+                val account = JSONObject()
+                account.put("user", LanShareManager.USERNAME)
+                account.put("pass", lanSharePassword)
+                accountsArray.put(account)
+                lanSettings.put("accounts", accountsArray)
+            } else {
+                lanSettings.put("auth", "noauth")
+            }
             lanInbound.put("settings", lanSettings)
             inbounds.put(lanInbound)
         }
@@ -197,6 +220,23 @@ object XrayConfigBuilder {
         rule.put("inboundTag", JSONArray().put("socks-in"))
         rule.put("balancerTag", "balancer")
         rules.put(rule)
+
+        if (lanShareInboundEnabled) {
+            // Only clients on private/LAN addresses may use the shared proxy, through the balancer.
+            val lanAllowRule = JSONObject()
+            lanAllowRule.put("inboundTag", JSONArray().put("socks-lan"))
+            val lanSources = JSONArray()
+            for (cidr in LAN_SOURCES) lanSources.put(cidr)
+            lanAllowRule.put("source", lanSources)
+            lanAllowRule.put("balancerTag", "balancer")
+            rules.put(lanAllowRule)
+
+            // Anything else that reaches the LAN inbound (e.g. from the internet) is dropped.
+            val lanBlockRule = JSONObject()
+            lanBlockRule.put("inboundTag", JSONArray().put("socks-lan"))
+            lanBlockRule.put("outboundTag", "block")
+            rules.put(lanBlockRule)
+        }
         routing.put("rules", rules)
 
         val balancers = JSONArray()
