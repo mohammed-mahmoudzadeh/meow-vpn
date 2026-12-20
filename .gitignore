@@ -21,8 +21,13 @@ captures/
 # Sensitive AAR files (Do not commit)
 app/libs/*.aar
 
-# Sensitive config files
+# Sensitive config files (plain text must never be committed or packaged)
 app/src/main/assets/default_configs.txt
+tools/private/
+
+# Private signing key for the default configs: keep it outside the repository
+*_private*.pem
+.meow-keys/
 
 # Kotlin
 .kotlin/

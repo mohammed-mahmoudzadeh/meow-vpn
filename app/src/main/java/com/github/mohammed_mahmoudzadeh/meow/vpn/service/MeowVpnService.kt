@@ -18,6 +18,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.R
+import com.github.mohammed_mahmoudzadeh.meow.vpn.config.DefaultConfigsCrypto
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.HevConfigBuilder
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.ServerConfig
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.SubscriptionParser
@@ -29,6 +30,7 @@ import com.github.mohammed_mahmoudzadeh.meow.vpn.net.SubscriptionManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.prefs.ServerPreferences
 import kotlinx.coroutines.*
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.concurrent.TimeUnit
 
 class MeowVpnService : VpnService() {
@@ -228,6 +230,7 @@ class MeowVpnService : VpnService() {
                         XrayEngine.stop()
                         if (XrayEngine.start(server)) {
                             val speed = DownloadTester.testSpeed()
+                            Log.d(TAG, "Speed test ${server.address}:${server.port} (${server.network}): ${"%.1f".format(speed)} KB/s")
                             if (speed > bestSpeed) {
                                 bestSpeed = speed
                                 bestServer = server
@@ -372,17 +375,29 @@ class MeowVpnService : VpnService() {
     }
 
     private fun loadServersFromAssets(): List<ServerConfig> {
+        val content = readDefaultConfigs() ?: return emptyList()
+        val servers = SubscriptionParser.parseSubscriptionContent(content)
+        if (servers.isNotEmpty()) {
+            prefs.saveServers(servers)
+        }
+        return servers
+    }
+
+    /** The default configs ship encrypted; see tools/meow_crypt.py. */
+    private fun readDefaultConfigs(): String? {
         return try {
-            val inputStream = assets.open("default_configs.txt")
-            val content = inputStream.bufferedReader().use { it.readText() }
-            val servers = SubscriptionParser.parseSubscriptionContent(content)
-            if (servers.isNotEmpty()) {
-                prefs.saveServers(servers)
-            }
-            servers
+            val encrypted = assets.open(DefaultConfigsCrypto.ENCRYPTED_ASSET).use { it.readBytes() }
+            val publicKey = assets.open(DefaultConfigsCrypto.PUBLIC_KEY_ASSET).bufferedReader().use { it.readText() }
+            String(DefaultConfigsCrypto.decrypt(encrypted, publicKey), Charsets.UTF_8)
+        } catch (e: FileNotFoundException) {
+            Log.w(TAG, "No bundled default configs")
+            null
+        } catch (e: DefaultConfigsCrypto.DecryptException) {
+            Log.e(TAG, "Bundled default configs were rejected: ${e.message}")
+            null
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to load fallback configs", e)
-            emptyList()
+            Log.e(TAG, "Failed to load bundled default configs", e)
+            null
         }
     }
 

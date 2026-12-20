@@ -1,0 +1,2 @@
+# Encrypted default configs are binary: never touch line endings.
+*.enc binary

@@ -22,4 +22,7 @@ data class ServerConfig(
     val alpn: String? = null,
     val serviceName: String? = null,
     val spiderX: String? = null
-)
+) {
+    // Logs print servers a lot; never include the UUID, keys, short id, path or host.
+    override fun toString(): String = "Server($network/${security ?: "none"} $address:$port)"
+}

@@ -50,3 +50,17 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
 }
+
+// The plain-text default configs must never end up in the APK; only default_configs.txt.enc ships.
+val guardPlainDefaultConfigs = tasks.register("guardPlainDefaultConfigs") {
+    val plain = layout.projectDirectory.file("src/main/assets/default_configs.txt")
+    doFirst {
+        if (plain.asFile.exists()) {
+            throw GradleException(
+                "app/src/main/assets/default_configs.txt would be packaged into the APK. " +
+                    "Move it to tools/private/ and encrypt it with tools/meow_crypt.py."
+            )
+        }
+    }
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(guardPlainDefaultConfigs) }
