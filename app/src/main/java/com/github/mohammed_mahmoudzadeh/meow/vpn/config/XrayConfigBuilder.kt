@@ -6,6 +6,12 @@ import org.json.JSONObject
 
 object XrayConfigBuilder {
     const val SOCKS_PORT = 10808
+    private const val ACTIVE_NODES = 1
+
+    // Ranking probes only; the service watchdog handles outages. Each node is probed about once per
+    // interval and judged on the last SAMPLING results (a window of interval x sampling).
+    private const val OBSERVATORY_INTERVAL = "60s"
+    private const val OBSERVATORY_SAMPLING = 4
     private const val LAN_SHARE_PORT = LanShareManager.PORT
 
     private val LAN_SOURCES = listOf(
@@ -249,9 +255,12 @@ object XrayConfigBuilder {
 
         val burstObservatory = JSONObject()
         val pingConfig = JSONObject()
-        pingConfig.put("destination", "https://www.gstatic.com/generate_204")
-        pingConfig.put("interval", "10s")
-        pingConfig.put("sampling", 2)
+        // Plain HTTP: the tunnel is already encrypted and this avoids a second TLS handshake per probe.
+        pingConfig.put("destination", "http://www.gstatic.com/generate_204")
+        // Every probe is a full TLS connection through each server, so this is the biggest source
+        // of idle data and radio wake-ups. 60s keeps failover reasonably quick at 1/6 of the cost.
+        pingConfig.put("interval", OBSERVATORY_INTERVAL)
+        pingConfig.put("sampling", OBSERVATORY_SAMPLING)
         pingConfig.put("timeout", "5s")
         burstObservatory.put("pingConfig", pingConfig)
 
@@ -298,15 +307,13 @@ object XrayConfigBuilder {
         val strategy = JSONObject()
         strategy.put("type", "leastLoad")
         val strategySettings = JSONObject()
-        strategySettings.put("expected", 1)
-        strategySettings.put("maxRTT", "2000ms")
+        // Always use the single best node (lowest RTT with jitter penalty) instead of spreading
+        // connections randomly: stable exit IP, no QUIC/UDP split across servers, no slow nodes
+        // picked by chance. A node that failed a recent probe is skipped until it recovers.
+        // Raise ACTIVE_NODES to spread load over the N best nodes instead.
+        strategySettings.put("expected", ACTIVE_NODES)
+        strategySettings.put("maxRTT", "3000ms")
         strategySettings.put("tolerance", 0.1)
-
-        val baselines = JSONArray()
-        baselines.put("800ms")
-        baselines.put("1500ms")
-        baselines.put("2000ms")
-        strategySettings.put("baselines", baselines)
 
         strategy.put("settings", strategySettings)
         balancer.put("strategy", strategy)

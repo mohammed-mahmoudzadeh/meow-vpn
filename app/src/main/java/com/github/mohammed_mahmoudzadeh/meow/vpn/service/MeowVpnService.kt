@@ -5,6 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -25,10 +28,13 @@ import com.github.mohammed_mahmoudzadeh.meow.vpn.config.SubscriptionParser
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.HevTunnel
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.XrayEngine
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.BackgroundPingerWorker
-import com.github.mohammed_mahmoudzadeh.meow.vpn.net.DownloadTester
+import com.github.mohammed_mahmoudzadeh.meow.vpn.net.ConnectionProbe
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.SubscriptionManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.prefs.ServerPreferences
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.concurrent.TimeUnit
@@ -44,6 +50,19 @@ class MeowVpnService : VpnService() {
 
         /** Re-applies the LAN sharing settings to a running VPN without disconnecting it. */
         const val ACTION_APPLY_LAN = "com.github.mohammed_mahmoudzadeh.meow.vpn.APPLY_LAN"
+
+        /** Servers handed to the balancer; each one is also probed in the background, so keep it small. */
+        private const val BALANCER_NODES = 3
+
+        private const val HEALTH_CHECK_INTERVAL_MS = 30_000L
+        private const val PROBE_RETRY_DELAY_MS = 2_000L
+        private const val NETWORK_SETTLE_MS = 2_000L
+        private const val RECOVERY_BASE_DELAY_MS = 15_000L
+        private const val MAX_RECOVERY_BACKOFF_MS = 120_000L
+        private const val MAX_RECOVERY_CANDIDATES = 30
+
+        /** Same machine listed twice (different path/uuid) would just halve the real redundancy. */
+        private fun endpoint(server: ServerConfig) = "${server.address}:${server.port}"
 
         private const val TUN_MTU = 1500
         private const val TUN_IPV4 = "10.10.14.1"
@@ -112,6 +131,16 @@ class MeowVpnService : VpnService() {
 
     @Volatile
     private var lanApplyJob: Job? = null
+
+    @Volatile
+    private var watchdogJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    /** Wakes the watchdog early, e.g. when the device switches between Wi-Fi and mobile data. */
+    private val healthKick = Channel<Unit>(Channel.CONFLATED)
+
+    /** Xray is one shared core: only one stop/start sequence at a time. */
+    private val xrayMutex = Mutex()
 
     /** The servers the running Xray instance was started with. */
     @Volatile
@@ -219,28 +248,10 @@ class MeowVpnService : VpnService() {
                         return@launch
                     }
 
-                    var bestServer: ServerConfig? = null
-                    var bestSpeed = 0.0
-                    val serversToSpeedTest = aliveServers.take(5)
-                    
-                    for ((index, server) in serversToSpeedTest.withIndex()) {
-                        val progress = 90 + ((index.toFloat() / serversToSpeedTest.size) * 10).toInt()
-                        updateNotification("Testing speed...", progress)
-                        
-                        XrayEngine.stop()
-                        if (XrayEngine.start(server)) {
-                            val speed = DownloadTester.testSpeed()
-                            Log.d(TAG, "Speed test ${server.address}:${server.port} (${server.network}): ${"%.1f".format(speed)} KB/s")
-                            if (speed > bestSpeed) {
-                                bestSpeed = speed
-                                bestServer = server
-                            }
-                        }
-                        XrayEngine.stop()
-                    }
-
-                    if (bestServer == null) bestServer = aliveServers.first()
-                    val top20 = (listOf(bestServer) + aliveServers.filter { it.id != bestServer?.id }.take(19))
+                    // Keep the servers that answered; the final check below orders them by fresh latency.
+                    // (A 10 KB "speed test" per server used to run here: it only measured connection setup,
+                    // was overridden by that ordering, and restarted the shared core five times.)
+                    val top20 = aliveServers.distinctBy { endpoint(it) }.take(20)
                     prefs.saveTopServers(top20)
                     topServers = top20
                 }
@@ -259,7 +270,11 @@ class MeowVpnService : VpnService() {
                 // Put the servers that just answered first (fastest first). The first one is the
                 // balancer's fallback, so it must not be a server that is currently down.
                 val aliveNow = finalCheck.filter { it.second > 0 }.sortedBy { it.second }.map { it.first }
+                    .distinctBy { endpoint(it) }
                 topServers = aliveNow + topServers.filter { s -> aliveNow.none { it.id == s.id } }
+                prefs.saveTopServers(topServers)
+                // Only live servers go to the balancer: dead ones would just be probed for nothing.
+                val balancerNodes = aliveNow.take(BALANCER_NODES)
 
                 // Restart Xray with Balancer to initialize observatory
                 Log.i(TAG, "Restarting Xray with Balancer to initialize observatory...")
@@ -268,15 +283,21 @@ class MeowVpnService : VpnService() {
                 val lanShareEnabled = prefs.isLanShareEnabled()
                 val lanSharePassword = prefs.getLanSharePassword()
                 val lanShareAuth = prefs.isLanShareAuthRequired()
-                val started = XrayEngine.startWithBalancer(topServers, lanShareEnabled, lanSharePassword, lanShareAuth)
+                val started = XrayEngine.startWithBalancer(balancerNodes, lanShareEnabled, lanSharePassword, lanShareAuth)
                 lanShareActive = started && lanShareEnabled && (!lanShareAuth || !lanSharePassword.isNullOrEmpty())
                 lanShareAuthApplied = lanShareAuth
-                if (started) activeServers = topServers
+                if (started) {
+                    activeServers = balancerNodes
+                    Log.i(TAG, "Balancer started with ${balancerNodes.size} server(s): $balancerNodes")
+                }
                 
                 if (started) {
                     withContext(Dispatchers.Main) {
-                        establishAndStart(topServers.first())
-                        updateNotification("Connected to ${topServers.first().remark}", 0)
+                        establishAndStart(balancerNodes.first())
+                        if (isRunning) {
+                            updateNotification("Connected to ${balancerNodes.first().remark}", 0)
+                            startWatchdog()
+                        }
                     }
                 } else {
                     Log.e(TAG, "Xray failed to start with top servers.")
@@ -299,40 +320,213 @@ class MeowVpnService : VpnService() {
      * the tunnel stay up, so the user is not disconnected (connections blip for a moment).
      */
     private fun applyLanShare() {
-        val previous = lanApplyJob
-        lanApplyJob = serviceScope.launch {
-            previous?.join()
-            val servers = activeServers
-            if (!isRunning || servers.isEmpty()) return@launch
+        lanApplyJob?.cancel()
+        lanApplyJob = serviceScope.launch { restartXray(activeServers) }
+    }
 
-            val enabled = prefs.isLanShareEnabled()
-            val password = prefs.getLanSharePassword()
-            val auth = prefs.isLanShareAuthRequired()
+    /**
+     * Restarts the Xray core with [servers] (and the current LAN sharing preferences) while the
+     * tunnel stays up. Returns false if nothing was restarted or Xray could not be started.
+     */
+    private suspend fun restartXray(servers: List<ServerConfig>): Boolean = xrayMutex.withLock {
+        if (!isRunning || servers.isEmpty()) return@withLock false
 
+        val enabled = prefs.isLanShareEnabled()
+        val password = prefs.getLanSharePassword()
+        val auth = prefs.isLanShareAuthRequired()
+
+        XrayEngine.stop()
+        var ok = XrayEngine.startWithBalancer(servers, enabled, password, auth)
+        var lanOn = ok && enabled && (!auth || !password.isNullOrEmpty())
+        if (!ok) {
+            Log.e(TAG, "Xray failed to restart with LAN sharing; retrying without it")
+            ok = XrayEngine.startWithBalancer(servers)
+            lanOn = false
+        }
+
+        if (!isRunning) {
+            // The VPN was stopped while we were restarting; don't leave Xray running.
             XrayEngine.stop()
-            var ok = XrayEngine.startWithBalancer(servers, enabled, password, auth)
-            var lanOn = ok && enabled && (!auth || !password.isNullOrEmpty())
-            if (!ok) {
-                Log.e(TAG, "Xray failed to restart with LAN sharing; retrying without it")
-                ok = XrayEngine.startWithBalancer(servers)
-                lanOn = false
-            }
+            return@withLock false
+        }
 
-            if (!isRunning) {
-                // The VPN was stopped while we were restarting; don't leave Xray running.
-                XrayEngine.stop()
-                return@launch
+        withContext(Dispatchers.Main) {
+            if (ok) {
+                activeServers = servers
+                lanShareAuthApplied = auth
+                lanShareActive = lanOn
+            } else {
+                Log.e(TAG, "Xray could not be restarted; stopping VPN")
+                cleanupAfterFailure()
             }
+        }
+        ok
+    }
 
-            withContext(Dispatchers.Main) {
-                if (ok) {
-                    lanShareAuthApplied = auth
-                    lanShareActive = lanOn
+    // ---- Health monitoring and automatic server switching ---------------------------------
+
+    /**
+     * While connected, checks every [HEALTH_CHECK_INTERVAL_MS] (and right after a network change)
+     * that traffic really flows through the selected server. After two failed probes it looks for
+     * working servers again and restarts Xray with them, so a server that dies mid-session, or one
+     * that only works on the previous network, no longer leaves the VPN stuck.
+     */
+    private fun startWatchdog() {
+        stopWatchdog()
+        registerNetworkCallback()
+        watchdogJob = serviceScope.launch {
+            var failures = 0
+            var offline = false
+            while (isActive && isRunning) {
+                // After a failure retry sooner at first (15s, 30s, 60s) up to a cap, so a network that
+                // comes back is noticed quickly without scanning in a tight loop.
+                val wait = if (failures == 0) {
+                    HEALTH_CHECK_INTERVAL_MS
                 } else {
-                    Log.e(TAG, "Xray could not be restarted; stopping VPN")
-                    cleanupAfterFailure()
+                    minOf(RECOVERY_BASE_DELAY_MS shl minOf(failures - 1, 3), MAX_RECOVERY_BACKOFF_MS)
                 }
+                val networkChanged = withTimeoutOrNull(wait) { healthKick.receive() } != null
+                if (!isRunning) break
+
+                if (!hasUnderlyingInternet()) {
+                    // Airplane mode, no signal, Wi-Fi dropped: nothing to fix until it is back.
+                    if (!offline) {
+                        offline = true
+                        Log.i(TAG, "No network; waiting for it to come back")
+                        updateNotification("Waiting for network...", 0)
+                    }
+                    failures = 0
+                    continue
+                }
+                if (networkChanged) delay(NETWORK_SETTLE_MS)
+
+                // After a network change give the new link a few seconds to come up before judging.
+                val healthy = probeTunnel(attempts = if (networkChanged || offline) 4 else 2)
+                if (healthy) {
+                    if ((failures > 0 || offline) && isRunning) {
+                        Log.i(TAG, "Connection is working again")
+                        updateNotification("Connected to ${activeServers.firstOrNull()?.remark ?: ""}", 0)
+                    }
+                    failures = 0
+                    offline = false
+                    continue
+                }
+
+                offline = false
+                failures++
+                Log.w(TAG, "Connection check failed ($failures); looking for a working server")
+                recoverServers()
             }
+        }
+    }
+
+    /** True if every attempt (spaced 2s, 4s, ...) fails; one success is enough. */
+    private suspend fun probeTunnel(attempts: Int): Boolean {
+        repeat(attempts) { attempt ->
+            if (!isRunning) return false
+            if (ConnectionProbe.isHealthy()) return true
+            if (attempt < attempts - 1) delay(PROBE_RETRY_DELAY_MS * (attempt + 1))
+        }
+        return false
+    }
+
+    /**
+     * Whether any non-VPN network claims internet access. The "validated" flag is deliberately not
+     * required: where Google's connectivity check is blocked, Android marks working networks as
+     * unvalidated, and the VPN servers may still be reachable.
+     */
+    @Suppress("DEPRECATION")
+    private fun hasUnderlyingInternet(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return true
+        return try {
+            cm.allNetworks.any { network ->
+                val caps = cm.getNetworkCapabilities(network)
+                caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            }
+        } catch (e: Exception) {
+            true
+        }
+    }
+
+    private fun stopWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = null
+        val callback = networkCallback
+        networkCallback = null
+        if (callback != null) {
+            try {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not unregister network callback", e)
+            }
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        var seenInitialNetwork = false
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                // The first callback only reports the network we are already on.
+                if (!seenInitialNetwork) {
+                    seenInitialNetwork = true
+                    return
+                }
+                healthKick.trySend(Unit)
+            }
+
+            override fun onLost(network: Network) {
+                healthKick.trySend(Unit)
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not register network callback", e)
+        }
+    }
+
+    /** Re-tests servers (current ones first), then restarts Xray with the fastest live ones. */
+    private suspend fun recoverServers() {
+        if (!isRunning) return
+        updateNotification("Connection lost, finding a working server...", 0)
+
+        val candidates = (activeServers + prefs.loadTopServers() + prefs.loadServers().shuffled())
+            .distinctBy { it.id }
+            .take(MAX_RECOVERY_CANDIDATES)
+
+        // Test with the shared core idle, exactly like at connect time. We only get here after the
+        // tunnel has been failing for a while, so stopping it for a few seconds costs nothing.
+        xrayMutex.withLock { XrayEngine.stop() }
+
+        val alive = mutableListOf<Pair<ServerConfig, Long>>()
+        for (chunk in candidates.chunked(10)) {
+            if (!isRunning) return
+            val results = XrayEngine.pingChunk(chunk, timeoutSeconds = 5)
+            Log.d(TAG, "Recovery scan: ${results.size} of ${chunk.size} tested, ${results.count { it.second > 0 }} alive")
+            alive += results.filter { it.second > 0 }
+            if (alive.size >= BALANCER_NODES) break
+        }
+        if (!isRunning) return
+
+        if (alive.isEmpty()) {
+            Log.w(TAG, "No working server found; will retry")
+            updateNotification("No working server, retrying...", 0)
+            // Keep a core running so traffic flows again as soon as the network or a server returns.
+            restartXray(activeServers)
+            return
+        }
+
+        val ordered = alive.sortedBy { it.second }.map { it.first }.distinctBy { endpoint(it) }
+        prefs.saveTopServers((ordered + prefs.loadTopServers().filter { s -> ordered.none { it.id == s.id } }).take(20))
+
+        if (restartXray(ordered.take(BALANCER_NODES))) {
+            Log.i(TAG, "Switched servers: ${ordered.take(BALANCER_NODES)}")
+            updateNotification("Connected to ${ordered.first().remark}", 0)
         }
     }
 
@@ -403,10 +597,11 @@ class MeowVpnService : VpnService() {
 
     private fun scheduleBackgroundPinger() {
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
+            // Background re-testing is only worth it on Wi-Fi; connecting re-tests servers anyway.
+            .setRequiredNetworkType(NetworkType.UNMETERED)
             .setRequiresBatteryNotLow(true)
             .build()
-        val request = PeriodicWorkRequestBuilder<BackgroundPingerWorker>(30, TimeUnit.MINUTES)
+        val request = PeriodicWorkRequestBuilder<BackgroundPingerWorker>(6, TimeUnit.HOURS)
             .setConstraints(constraints)
             .build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
@@ -418,6 +613,10 @@ class MeowVpnService : VpnService() {
 
     private fun stopVpn() {
         Log.i(TAG, "Stopping VPN")
+        // Flip the state first: an Xray restart that is in flight checks it and shuts down again.
+        isRunning = false
+        lanShareActive = false
+        stopWatchdog()
         startJob?.cancel()
         startJob = null
         lanApplyJob?.cancel()
@@ -431,19 +630,18 @@ class MeowVpnService : VpnService() {
         hevConfigFile?.delete()
         hevConfigFile = null
 
-        isRunning = false
-        lanShareActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun cleanupAfterFailure() {
+        isRunning = false
+        lanShareActive = false
+        stopWatchdog()
         HevTunnel.stop()
         XrayEngine.stop()
         tunFd?.close()
         tunFd = null
-        isRunning = false
-        lanShareActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
