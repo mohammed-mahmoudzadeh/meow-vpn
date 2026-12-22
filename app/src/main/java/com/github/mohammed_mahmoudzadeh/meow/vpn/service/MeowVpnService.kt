@@ -310,7 +310,8 @@ class MeowVpnService : VpnService() {
                 Log.e(TAG, "Error in startVpn", e)
                 withContext(Dispatchers.Main) { cleanupAfterFailure() }
             } finally {
-                isStarting = false
+                // A cancelled start was already reset by stopVpn(); don't clobber a newer one.
+                if (isActive) isStarting = false
             }
         }
     }
@@ -615,6 +616,7 @@ class MeowVpnService : VpnService() {
         Log.i(TAG, "Stopping VPN")
         // Flip the state first: an Xray restart that is in flight checks it and shuts down again.
         isRunning = false
+        isStarting = false
         lanShareActive = false
         stopWatchdog()
         startJob?.cancel()
@@ -669,7 +671,7 @@ class MeowVpnService : VpnService() {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Meow VPN")
             .setContentText(text)
-            .setSmallIcon(R.drawable.ic_vpn_tile)
+            .setSmallIcon(R.drawable.ic_notification)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

@@ -51,8 +51,9 @@ class MeowTileService : TileService() {
             val serviceIntent = Intent(this, MeowVpnService::class.java).apply {
                 action = MeowVpnService.ACTION_START
             }
+            // Show feedback right away; the state listener confirms it a moment later.
+            showTile(Tile.STATE_ACTIVE, "…")
             startForegroundService(serviceIntent)
-            updateTileState()
         }
     }
 
@@ -77,26 +78,23 @@ class MeowTileService : TileService() {
         val serviceIntent = Intent(this, MeowVpnService::class.java).apply {
             action = MeowVpnService.ACTION_STOP
         }
+        showTile(Tile.STATE_INACTIVE, "Off")
         startService(serviceIntent)
-        updateTileState()
     }
 
     private fun updateTileState() {
-        val tile = qsTile ?: return
         when {
-            MeowVpnService.isRunning -> {
-                tile.state = Tile.STATE_ACTIVE
-                tile.label = "Meow VPN (On)"
-            }
-            MeowVpnService.isStarting -> {
-                tile.state = Tile.STATE_ACTIVE
-                tile.label = "Meow VPN (Connecting…)"
-            }
-            else -> {
-                tile.state = Tile.STATE_INACTIVE
-                tile.label = "Meow VPN (Off)"
-            }
+            MeowVpnService.isRunning -> showTile(Tile.STATE_ACTIVE, "On")
+            MeowVpnService.isStarting -> showTile(Tile.STATE_ACTIVE, "…")
+            else -> showTile(Tile.STATE_INACTIVE, "Off")
         }
+    }
+
+    private fun showTile(state: Int, subtitle: String) {
+        val tile = qsTile ?: return
+        tile.state = state
+        tile.label = "Meow VPN"
+        tile.subtitle = subtitle
         tile.updateTile()
     }
 }
