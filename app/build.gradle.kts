@@ -64,3 +64,15 @@ val guardPlainDefaultConfigs = tasks.register("guardPlainDefaultConfigs") {
     }
 }
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(guardPlainDefaultConfigs) }
+
+// The geo databases are not in git; see tools/download_geo.sh.
+val checkGeoAssets = tasks.register("checkGeoAssets") {
+    val files = listOf("geoip.dat", "geosite.dat").map { layout.projectDirectory.file("src/main/assets/geo/$it").asFile }
+    doFirst {
+        val missing = files.filterNot { it.isFile && it.length() > 0 }
+        if (missing.isNotEmpty()) {
+            throw GradleException("Missing ${missing.joinToString { it.name }}. Run: bash tools/download_geo.sh")
+        }
+    }
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(checkGeoAssets) }

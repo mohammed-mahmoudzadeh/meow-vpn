@@ -31,6 +31,7 @@ import com.github.mohammed_mahmoudzadeh.meow.vpn.net.BackgroundPingerWorker
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.ConnectionProbe
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.SubscriptionManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.prefs.ServerPreferences
+import com.github.mohammed_mahmoudzadeh.meow.vpn.routing.GeoAssets
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
@@ -283,7 +284,10 @@ class MeowVpnService : VpnService() {
                 val lanShareEnabled = prefs.isLanShareEnabled()
                 val lanSharePassword = prefs.getLanSharePassword()
                 val lanShareAuth = prefs.isLanShareAuthRequired()
-                val started = XrayEngine.startWithBalancer(balancerNodes, lanShareEnabled, lanSharePassword, lanShareAuth)
+                val started = XrayEngine.startWithBalancer(
+                    balancerNodes, lanShareEnabled, lanSharePassword, lanShareAuth,
+                    GeoAssets.install(this@MeowVpnService)
+                )
                 lanShareActive = started && lanShareEnabled && (!lanShareAuth || !lanSharePassword.isNullOrEmpty())
                 lanShareAuthApplied = lanShareAuth
                 if (started) {
@@ -337,11 +341,12 @@ class MeowVpnService : VpnService() {
         val auth = prefs.isLanShareAuthRequired()
 
         XrayEngine.stop()
-        var ok = XrayEngine.startWithBalancer(servers, enabled, password, auth)
+        val geoDir = GeoAssets.install(this@MeowVpnService)
+        var ok = XrayEngine.startWithBalancer(servers, enabled, password, auth, geoDir)
         var lanOn = ok && enabled && (!auth || !password.isNullOrEmpty())
         if (!ok) {
             Log.e(TAG, "Xray failed to restart with LAN sharing; retrying without it")
-            ok = XrayEngine.startWithBalancer(servers)
+            ok = XrayEngine.startWithBalancer(servers, geoDir = geoDir)
             lanOn = false
         }
 
@@ -357,8 +362,11 @@ class MeowVpnService : VpnService() {
                 lanShareAuthApplied = auth
                 lanShareActive = lanOn
             } else {
-                Log.e(TAG, "Xray could not be restarted; stopping VPN")
-                cleanupAfterFailure()
+                // Keep the tunnel up: closing it would let traffic bypass the proxy.
+                // The watchdog's next health check fails and retries.
+                Log.e(TAG, "Xray could not be restarted; traffic is blocked until it recovers")
+                lanShareActive = false
+                updateNotification("Traffic blocked, retrying...", 0)
             }
         }
         ok

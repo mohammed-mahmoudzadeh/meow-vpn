@@ -28,12 +28,13 @@ object XrayEngine {
         servers: List<ServerConfig>,
         lanShareEnabled: Boolean = false,
         lanSharePassword: String? = null,
-        lanShareRequireAuth: Boolean = true
+        lanShareRequireAuth: Boolean = true,
+        geoDir: String? = null
     ): Boolean {
         return try {
             if (servers.isEmpty()) return false
             
-            val configJson = XrayConfigBuilder.buildWithBalancer(servers, lanShareEnabled, lanSharePassword, lanShareRequireAuth)
+            val configJson = XrayConfigBuilder.buildWithBalancer(servers, lanShareEnabled, lanSharePassword, lanShareRequireAuth, geoDir)
             val requestJson = """{"apiVersion":3,"method":"runXray","payload":{"xrayJson":${escapeJson(configJson)}}}"""
             val response = LibXray.invoke(requestJson)
             Log.i(TAG, "Start with Balancer response: $response")

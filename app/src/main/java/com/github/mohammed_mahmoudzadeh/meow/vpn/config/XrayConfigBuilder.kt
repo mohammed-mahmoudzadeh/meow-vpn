@@ -1,6 +1,8 @@
 package com.github.mohammed_mahmoudzadeh.meow.vpn.config
 
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.LanShareManager
+import com.github.mohammed_mahmoudzadeh.meow.vpn.routing.IranRouting
+import com.github.mohammed_mahmoudzadeh.meow.vpn.routing.TunnelDns
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -161,9 +163,15 @@ object XrayConfigBuilder {
         servers: List<ServerConfig>,
         lanShareEnabled: Boolean,
         lanSharePassword: String?,
-        lanShareRequireAuth: Boolean = true
+        lanShareRequireAuth: Boolean = true,
+        geoDir: String? = null
     ): String {
         val root = JSONObject()
+        if (geoDir != null) {
+            root.put("env", JSONObject().put("XRAY_LOCATION_ASSET", geoDir))
+        }
+
+        root.put("dns", TunnelDns.config())
 
         val log = JSONObject()
         log.put("loglevel", "warning")
@@ -178,6 +186,7 @@ object XrayConfigBuilder {
         val inboundSettings = JSONObject()
         inboundSettings.put("udp", true)
         inbound.put("settings", inboundSettings)
+        if (geoDir != null) inbound.put("sniffing", IranRouting.sniffing())
         inbounds.put(inbound)
 
         // LAN Share inbound (SOCKS5 on port 1080). Password auth is optional; without a password
@@ -203,6 +212,7 @@ object XrayConfigBuilder {
                 lanSettings.put("auth", "noauth")
             }
             lanInbound.put("settings", lanSettings)
+            if (geoDir != null) lanInbound.put("sniffing", IranRouting.sniffing())
             inbounds.put(lanInbound)
         }
 
@@ -251,6 +261,9 @@ object XrayConfigBuilder {
         blackhole.put("tag", "block")
         blackhole.put("protocol", "blackhole")
         outbounds.put(blackhole)
+        // Added after the proxies: the first outbound is Xray's default and must stay a proxy.
+        if (geoDir != null) outbounds.put(IranRouting.directOutbound())
+        outbounds.put(TunnelDns.outbound())
         root.put("outbounds", outbounds)
 
         val burstObservatory = JSONObject()
@@ -271,6 +284,13 @@ object XrayConfigBuilder {
 
         val routing = JSONObject()
         val rules = JSONArray()
+        // DNS first, so port 53 never matches a direct rule below.
+        rules.put(TunnelDns.upstreamRule("balancer"))
+        rules.put(TunnelDns.interceptRule("socks-in"))
+        if (geoDir != null) {
+            IranRouting.directRules("socks-in", allowPrivate = true).forEach { rules.put(it) }
+        }
+        // Catch-all: whatever was not matched above goes through the proxy.
         val rule = JSONObject()
         rule.put("inboundTag", JSONArray().put("socks-in"))
         rule.put("balancerTag", "balancer")
@@ -284,6 +304,11 @@ object XrayConfigBuilder {
             for (cidr in LAN_SOURCES) lanSources.put(cidr)
             lanAllowRule.put("source", lanSources)
             lanAllowRule.put("balancerTag", "balancer")
+            rules.put(TunnelDns.interceptRule("socks-lan").put("source", lanSources))
+            if (geoDir != null) {
+                IranRouting.directRules("socks-lan", allowPrivate = false)
+                    .forEach { rules.put(it.put("source", lanSources)) }
+            }
             rules.put(lanAllowRule)
 
             // Anything else that reaches the LAN inbound (e.g. from the internet) is dropped.
@@ -292,6 +317,8 @@ object XrayConfigBuilder {
             lanBlockRule.put("outboundTag", "block")
             rules.put(lanBlockRule)
         }
+        // AsIs: never resolve domains just to route them (that would leak DNS queries).
+        routing.put("domainStrategy", "AsIs")
         routing.put("rules", rules)
 
         val balancers = JSONArray()
