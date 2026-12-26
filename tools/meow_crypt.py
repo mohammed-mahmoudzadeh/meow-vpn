@@ -20,11 +20,13 @@ NOTE: anyone who has the public key (it is inside the app and the repository) ca
 file. This protects authenticity and keeps the configs out of plain sight, not their secrecy.
 """
 import argparse
+import base64
 import getpass
 import hashlib
 import os
 import struct
 import sys
+import time
 from pathlib import Path
 
 try:
@@ -234,6 +236,12 @@ def cmd_encrypt(args):
     plaintext = source.read_bytes()
     if not plaintext.strip():
         fail("input file is empty")
+
+    # The app only installs a list with a higher version than the one it has.
+    if b"://" not in plaintext:  # a Base64 list
+        plaintext = base64.b64decode(plaintext)
+    lines = [l for l in plaintext.splitlines() if not l.startswith(b"# version:")]
+    plaintext = b"\n".join([b"# version: %d" % int(time.time()), *lines]) + b"\n"
 
     private_key = load_private_key(private_path)
     blob = encrypt_bytes(private_key, plaintext)

@@ -20,6 +20,8 @@ class BackgroundPingerWorker(appContext: Context, params: WorkerParameters) : Co
         }
 
         Log.i(tag, "Starting background ping test...")
+        var updated = ConfigUpdater.update(applicationContext, throughProxy = false)
+        ConfigUpdater.apply(applicationContext)
         val prefs = ServerPreferences(applicationContext)
         
         val allServers = prefs.loadServers()
@@ -55,6 +57,8 @@ class BackgroundPingerWorker(appContext: Context, params: WorkerParameters) : Co
             if (MeowVpnService.isBusy) return Result.success()
             XrayEngine.stop()
             if (XrayEngine.start(server)) {
+                // Direct download failed: try again through this server.
+                if (!updated) updated = ConfigUpdater.update(applicationContext, throughProxy = true)
                 val speed = DownloadTester.testSpeed()
                 if (speed > bestSpeed) {
                     bestSpeed = speed

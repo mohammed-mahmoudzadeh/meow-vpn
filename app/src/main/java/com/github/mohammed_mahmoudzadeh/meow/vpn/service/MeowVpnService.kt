@@ -21,10 +21,10 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.R
-import com.github.mohammed_mahmoudzadeh.meow.vpn.config.DefaultConfigsCrypto
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.HevConfigBuilder
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.ServerConfig
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.SubscriptionParser
+import com.github.mohammed_mahmoudzadeh.meow.vpn.net.ConfigUpdater
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.HevTunnel
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.XrayEngine
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.BackgroundPingerWorker
@@ -37,13 +37,14 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
-import java.io.FileNotFoundException
 import java.util.concurrent.TimeUnit
 
 class MeowVpnService : VpnService() {
 
     companion object {
         private const val TAG = "MeowVpnService"
+        private const val UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000L
+        private const val UPDATE_RETRY_MS = 15 * 60 * 1000L
         private const val CHANNEL_ID = "meow_vpn_channel"
         private const val NOTIFICATION_ID = 1001
         const val ACTION_START = "com.github.mohammed_mahmoudzadeh.meow.vpn.START"
@@ -68,7 +69,6 @@ class MeowVpnService : VpnService() {
         private const val TUN_MTU = 1500
         private const val TUN_IPV4 = "10.10.14.1"
 
-        private const val TEST_SUBSCRIPTION_URL = "https://example.com/sub"
 
         private val stateListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
 
@@ -129,6 +129,7 @@ class MeowVpnService : VpnService() {
 
     @Volatile
     private var startJob: Job? = null
+    private var updateJob: Job? = null
 
     @Volatile
     private var lanApplyJob: Job? = null
@@ -191,7 +192,7 @@ class MeowVpnService : VpnService() {
         }
     }
 
-    private fun startVpn() {
+    private fun startVpn(attempt: Int = 0, fallback: List<ServerConfig>? = null) {
         if (isRunning || startJob?.isActive == true) {
             Log.w(TAG, "VPN is already running or starting")
             return
@@ -201,14 +202,20 @@ class MeowVpnService : VpnService() {
         startJob = serviceScope.launch {
             try {
                 updateNotification("Loading servers...", 0)
-                var servers = prefs.loadServers()
+                if (attempt == 0) {
+                    // Newest list first; if no address answers, carry on with what we have.
+                    ConfigUpdater.update(this@MeowVpnService, throughProxy = false)
+                    ConfigUpdater.apply(this@MeowVpnService)
+                }
+                var servers = fallback ?: prefs.loadServers()
                 if (servers.isEmpty()) {
-                    val subUrl = prefs.getSubscriptionUrl() ?: TEST_SUBSCRIPTION_URL
-                    SubscriptionManager.updateSubscription(subUrl, this@MeowVpnService)
+                    prefs.getSubscriptionUrl()?.let {
+                        SubscriptionManager.updateSubscription(it, this@MeowVpnService)
+                    }
                     servers = prefs.loadServers()
                 }
                 if (servers.isEmpty()) {
-                    servers = loadServersFromAssets()
+                    servers = ConfigUpdater.bundled(this@MeowVpnService)
                 }
                 if (servers.isEmpty()) {
                     updateNotification("No servers found!", 0)
@@ -244,6 +251,7 @@ class MeowVpnService : VpnService() {
 
                     if (aliveServers.isEmpty()) {
                         Log.e(TAG, "No working servers found. All pings failed.")
+                        if (retryStart(attempt)) return@launch
                         updateNotification("No working servers found.", 0)
                         withContext(Dispatchers.Main) { cleanupAfterFailure() }
                         return@launch
@@ -263,6 +271,7 @@ class MeowVpnService : VpnService() {
 
                 if (!anyAlive) {
                     Log.e(TAG, "All top servers are unreachable. Aborting VPN startup.")
+                    if (retryStart(attempt)) return@launch
                     updateNotification("All servers unreachable. VPN not started.", 0)
                     withContext(Dispatchers.Main) { cleanupAfterFailure() }
                     return@launch
@@ -315,7 +324,7 @@ class MeowVpnService : VpnService() {
                 withContext(Dispatchers.Main) { cleanupAfterFailure() }
             } finally {
                 // A cancelled start was already reset by stopVpn(); don't clobber a newer one.
-                if (isActive) isStarting = false
+                if (isActive && startJob === coroutineContext[Job]) isStarting = false
             }
         }
     }
@@ -571,37 +580,35 @@ class MeowVpnService : VpnService() {
             }
 
             isRunning = true
+            updateJob?.cancel()
+            updateJob = serviceScope.launch {
+                while (isActive) {
+                    val ok = ConfigUpdater.update(this@MeowVpnService, throughProxy = true)
+                    delay(if (ok) UPDATE_INTERVAL_MS else UPDATE_RETRY_MS)
+                }
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to establish VPN", t)
             cleanupAfterFailure()
         }
     }
 
-    private fun loadServersFromAssets(): List<ServerConfig> {
-        val content = readDefaultConfigs() ?: return emptyList()
-        val servers = SubscriptionParser.parseSubscriptionContent(content)
-        if (servers.isNotEmpty()) {
-            prefs.saveServers(servers)
+    /**
+     * No server answered. First rescan the whole current list (the remembered best ones may be
+     * stale), then fall back to the list inside the APK. Returns false when nothing is left.
+     */
+    private suspend fun retryStart(attempt: Int): Boolean {
+        val fallback = when (attempt) {
+            0 -> null
+            1 -> ConfigUpdater.bundled(this).ifEmpty { return false }
+            else -> return false
         }
-        return servers
-    }
-
-    /** The default configs ship encrypted; see tools/meow_crypt.py. */
-    private fun readDefaultConfigs(): String? {
-        return try {
-            val encrypted = assets.open(DefaultConfigsCrypto.ENCRYPTED_ASSET).use { it.readBytes() }
-            val publicKey = assets.open(DefaultConfigsCrypto.PUBLIC_KEY_ASSET).bufferedReader().use { it.readText() }
-            String(DefaultConfigsCrypto.decrypt(encrypted, publicKey), Charsets.UTF_8)
-        } catch (e: FileNotFoundException) {
-            Log.w(TAG, "No bundled default configs")
-            null
-        } catch (e: DefaultConfigsCrypto.DecryptException) {
-            Log.e(TAG, "Bundled default configs were rejected: ${e.message}")
-            null
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to load bundled default configs", e)
-            null
+        prefs.saveTopServers(emptyList())
+        withContext(Dispatchers.Main) {
+            startJob = null
+            startVpn(attempt + 1, fallback)
         }
+        return true
     }
 
     private fun scheduleBackgroundPinger() {
@@ -629,6 +636,8 @@ class MeowVpnService : VpnService() {
         stopWatchdog()
         startJob?.cancel()
         startJob = null
+        updateJob?.cancel()
+        updateJob = null
         lanApplyJob?.cancel()
         lanApplyJob = null
         activeServers = emptyList()

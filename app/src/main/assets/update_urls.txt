@@ -1,0 +1,3 @@
+# One address per line, tried from top to bottom.
+https://rough-cherry-78f9.mohammed-mahmoudzadeh.workers.dev
+https://raw.githubusercontent.com/mohammed-mahmoudzadeh/meow-vpn/master/app/src/main/assets/default_configs.enc
