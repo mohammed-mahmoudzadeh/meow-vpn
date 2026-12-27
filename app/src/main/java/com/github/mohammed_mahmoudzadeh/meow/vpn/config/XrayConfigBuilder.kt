@@ -8,12 +8,11 @@ import org.json.JSONObject
 
 object XrayConfigBuilder {
     const val SOCKS_PORT = 10808
-    private const val ACTIVE_NODES = 1
+    const val PROBE_PORT = 10820
 
-    // Ranking probes only; the service watchdog handles outages. Each node is probed about once per
-    // interval and judged on the last SAMPLING results (a window of interval x sampling).
-    private const val OBSERVATORY_INTERVAL = "60s"
-    private const val OBSERVATORY_SAMPLING = 4
+    /** The first server carries all traffic; MeowVpnService decides which one that is. */
+    private const val ACTIVE_TAG = "proxy-0"
+
 
     private val LAN_SOURCES = listOf(
         "10.0.0.0/8",
@@ -265,26 +264,21 @@ object XrayConfigBuilder {
         outbounds.put(TunnelDns.outbound())
         root.put("outbounds", outbounds)
 
-        val burstObservatory = JSONObject()
-        val pingConfig = JSONObject()
-        // Plain HTTP: the tunnel is already encrypted and this avoids a second TLS handshake per probe.
-        pingConfig.put("destination", "http://www.gstatic.com/generate_204")
-        // Every probe is a full TLS connection through each server, so this is the biggest source
-        // of idle data and radio wake-ups. 60s keeps failover reasonably quick at 1/6 of the cost.
-        pingConfig.put("interval", OBSERVATORY_INTERVAL)
-        pingConfig.put("sampling", OBSERVATORY_SAMPLING)
-        pingConfig.put("timeout", "5s")
-        burstObservatory.put("pingConfig", pingConfig)
-
-        val subjectSelectorArray = JSONArray()
-        for (tag in serverTags) subjectSelectorArray.put(tag)
-        burstObservatory.put("subjectSelector", subjectSelectorArray)
-        root.put("burstObservatory", burstObservatory)
-
         val routing = JSONObject()
         val rules = JSONArray()
+        // Each loaded server has its own loopback port, so standbys can be tested while connected.
+        for (index in servers.indices) {
+            inbounds.put(
+                JSONObject().put("tag", "probe-$index").put("listen", "127.0.0.1")
+                    .put("port", PROBE_PORT + index).put("protocol", "socks")
+            )
+            rules.put(
+                JSONObject().put("inboundTag", JSONArray().put("probe-$index"))
+                    .put("outboundTag", serverTags[index])
+            )
+        }
         // DNS first, so port 53 never matches a direct rule below.
-        rules.put(TunnelDns.upstreamRule("balancer"))
+        rules.put(TunnelDns.upstreamRule(ACTIVE_TAG))
         rules.put(TunnelDns.interceptRule("socks-in"))
         if (geoDir != null) {
             IranRouting.directRules("socks-in", allowPrivate = true).forEach { rules.put(it) }
@@ -292,17 +286,17 @@ object XrayConfigBuilder {
         // Catch-all: whatever was not matched above goes through the proxy.
         val rule = JSONObject()
         rule.put("inboundTag", JSONArray().put("socks-in"))
-        rule.put("balancerTag", "balancer")
+        rule.put("outboundTag", ACTIVE_TAG)
         rules.put(rule)
 
         if (lanShareInboundEnabled) {
-            // Only clients on private/LAN addresses may use the shared proxy, through the balancer.
+            // Only clients on private/LAN addresses may use the shared proxy, through the same server as the phone.
             val lanAllowRule = JSONObject()
             lanAllowRule.put("inboundTag", JSONArray().put("socks-lan"))
             val lanSources = JSONArray()
             for (cidr in LAN_SOURCES) lanSources.put(cidr)
             lanAllowRule.put("source", lanSources)
-            lanAllowRule.put("balancerTag", "balancer")
+            lanAllowRule.put("outboundTag", ACTIVE_TAG)
             rules.put(TunnelDns.interceptRule("socks-lan").put("source", lanSources))
             if (geoDir != null) {
                 IranRouting.directRules("socks-lan", allowPrivate = false)
@@ -320,32 +314,6 @@ object XrayConfigBuilder {
         routing.put("domainStrategy", "AsIs")
         routing.put("rules", rules)
 
-        val balancers = JSONArray()
-        val balancer = JSONObject()
-        balancer.put("tag", "balancer")
-
-        val balancerSelectorArray = JSONArray()
-        for (tag in serverTags) balancerSelectorArray.put(tag)
-        balancer.put("selector", balancerSelectorArray)
-        // Until the observatory has results, use the best (first) server instead of dropping traffic.
-        serverTags.firstOrNull()?.let { balancer.put("fallbackTag", it) }
-
-        val strategy = JSONObject()
-        strategy.put("type", "leastLoad")
-        val strategySettings = JSONObject()
-        // Always use the single best node (lowest RTT with jitter penalty) instead of spreading
-        // connections randomly: stable exit IP, no QUIC/UDP split across servers, no slow nodes
-        // picked by chance. A node that failed a recent probe is skipped until it recovers.
-        // Raise ACTIVE_NODES to spread load over the N best nodes instead.
-        strategySettings.put("expected", ACTIVE_NODES)
-        strategySettings.put("maxRTT", "3000ms")
-        strategySettings.put("tolerance", 0.1)
-
-        strategy.put("settings", strategySettings)
-        balancer.put("strategy", strategy)
-        balancers.put(balancer)
-
-        routing.put("balancers", balancers)
         root.put("routing", routing)
 
         return root.toString()

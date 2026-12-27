@@ -27,7 +27,7 @@ object TunnelDns {
         .put("outboundTag", OUTBOUND_TAG)
 
     /** Sends the built-in DNS's own upstream queries through the proxy. */
-    fun upstreamRule(balancerTag: String): JSONObject = JSONObject()
+    fun upstreamRule(outboundTag: String): JSONObject = JSONObject()
         .put("inboundTag", JSONArray().put(UPSTREAM_TAG))
-        .put("balancerTag", balancerTag)
+        .put("outboundTag", outboundTag)
 }

@@ -6,6 +6,9 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Tiny end-to-end check of the running tunnel: one 204 request through the local proxy. */
 object ConnectionProbe {
@@ -19,13 +22,39 @@ object ConnectionProbe {
         "https://cp.cloudflare.com/generate_204"
     )
 
-    /** Blocking. True if at least one target answers through the currently selected server. */
-    fun isHealthy(timeoutMs: Int = 4000): Boolean = TARGETS.any { probe(it, timeoutMs) }
+    private val executor = Executors.newCachedThreadPool()
 
-    private fun probe(target: String, timeoutMs: Int): Boolean {
+    /**
+     * Like [isHealthy], but asks all targets at once and returns on the first answer. Used right
+     * after a switch, where waiting for one slow target to time out is noticeable.
+     */
+    fun isHealthyFast(timeoutMs: Int = 3000): Boolean = try {
+        executor.invokeAny(
+            TARGETS.map { target ->
+                Callable { check(probe(target, XrayConfigBuilder.SOCKS_PORT, timeoutMs)); true }
+            },
+            timeoutMs + 500L, TimeUnit.MILLISECONDS
+        )
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Blocking. True if at least one target answers through the currently selected server. */
+    fun isHealthy(timeoutMs: Int = 4000): Boolean = latency(XrayConfigBuilder.SOCKS_PORT, timeoutMs) != null
+
+    /** Blocking. Milliseconds for one request through the SOCKS inbound on [port], or null. */
+    fun latency(port: Int, timeoutMs: Int = 4000): Long? {
+        for (target in TARGETS) {
+            val start = System.currentTimeMillis()
+            if (probe(target, port, timeoutMs)) return System.currentTimeMillis() - start
+        }
+        return null
+    }
+
+    private fun probe(target: String, port: Int, timeoutMs: Int): Boolean {
         var connection: HttpURLConnection? = null
         return try {
-            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", XrayConfigBuilder.SOCKS_PORT))
+            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
             connection = URL(target).openConnection(proxy) as HttpURLConnection
             connection.connectTimeout = timeoutMs
             connection.readTimeout = timeoutMs
