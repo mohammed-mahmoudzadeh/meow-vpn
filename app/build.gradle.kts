@@ -15,8 +15,27 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        val store = providers.gradleProperty("MEOW_STORE_FILE").orNull
+        if (store != null) create("release") {
+            storeFile = file(store)
+            storePassword = providers.gradleProperty("MEOW_PASSWORD").get()
+            keyAlias = "meow"
+            keyPassword = storePassword
+        }
+    }
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
