@@ -15,7 +15,7 @@ object TunnelDns {
         .put("tag", UPSTREAM_TAG)
         // "tcp://" follows the routing rules; never use "tcp+local://" or "localhost" here.
         .put("servers", JSONArray(listOf("tcp://1.1.1.1", "tcp://8.8.8.8")))
-        .put("queryStrategy", "UseIP")
+        .put("queryStrategy", "UseIPv4")
 
     fun outbound(): JSONObject =
         JSONObject().put("tag", OUTBOUND_TAG).put("protocol", "dns")

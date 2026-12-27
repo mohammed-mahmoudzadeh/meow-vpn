@@ -14,7 +14,6 @@ object XrayConfigBuilder {
     // interval and judged on the last SAMPLING results (a window of interval x sampling).
     private const val OBSERVATORY_INTERVAL = "60s"
     private const val OBSERVATORY_SAMPLING = 4
-    private const val LAN_SHARE_PORT = LanShareManager.PORT
 
     private val LAN_SOURCES = listOf(
         "10.0.0.0/8",
@@ -196,7 +195,7 @@ object XrayConfigBuilder {
             val lanInbound = JSONObject()
             lanInbound.put("tag", "socks-lan")
             lanInbound.put("listen", "0.0.0.0")
-            lanInbound.put("port", LAN_SHARE_PORT)
+            lanInbound.put("port", LanShareManager.PORT)
             lanInbound.put("protocol", "socks")
             val lanSettings = JSONObject()
             lanSettings.put("udp", true)

@@ -554,8 +554,8 @@ class MeowVpnService : VpnService() {
             builder.setSession("MeowVPN")
             builder.addAddress(TUN_IPV4, 32)
             builder.addRoute("0.0.0.0", 0)
-            builder.addAddress("fc00::1", 128)
-            builder.addRoute("::", 0)
+            // No IPv6 address or route on purpose: Android then blocks IPv6 (nothing leaks) and
+            // apps use IPv4. Many proxy servers cannot reach IPv6 destinations.
             builder.setMtu(TUN_MTU)
             builder.addDnsServer("1.1.1.1")
             builder.addDnsServer("8.8.8.8")
