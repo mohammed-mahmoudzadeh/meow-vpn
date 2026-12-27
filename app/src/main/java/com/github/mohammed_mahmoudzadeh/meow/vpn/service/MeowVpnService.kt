@@ -58,6 +58,9 @@ class MeowVpnService : VpnService() {
 
         const val ACTION_SWITCH = "com.github.mohammed_mahmoudzadeh.meow.vpn.SWITCH"
 
+        /** One libXray ping request, so the first working server is used after a single round. */
+        private const val FIRST_CONNECT_BATCH = 5
+        private const val STANDBY_FIRST_PROBE_MS = 3_000L
         private const val HEALTH_CHECK_INTERVAL_MS = 15_000L
         /** Standbys are probed on every Nth health check (once a minute). */
         private const val STANDBY_EVERY = 4
@@ -237,69 +240,34 @@ class MeowVpnService : VpnService() {
                     return@launch
                 }
 
-                var topServers = prefs.loadTopServers()
-                
-                if (topServers.isEmpty()) {
-                    val totalServers = servers.size
-                    val chunkSize = 10
-                    val chunks = servers.chunked(chunkSize)
-                    val aliveServers = mutableListOf<ServerConfig>()
-                    var processedServers = 0
-
-                    for (chunk in chunks) {
-                        val results = XrayEngine.pingChunk(chunk, timeoutSeconds = 5)
-                        Log.d(TAG, "Chunk results: ${results.size} total, ${results.count { it.second > 0 }} alive")
-                        
-                        val chunkAlive = results.filter { it.second > 0 }.map { it.first }
-                        aliveServers.addAll(chunkAlive)
-                        
-                        processedServers += chunk.size
-                        val progress = (processedServers.toFloat() / totalServers * 100).toInt().coerceIn(0, 100)
-                        updateNotification("Testing servers...", progress)
-
-                        if (aliveServers.size >= 5) {
-                            Log.i(TAG, "Found 5 healthy servers. Stopping scan early.")
-                            break
-                        }
-                    }
-
-                    if (aliveServers.isEmpty()) {
-                        Log.e(TAG, "No working servers found. All pings failed.")
-                        if (retryStart(attempt)) return@launch
-                        updateNotification("No working servers found.", 0)
-                        withContext(Dispatchers.Main) { cleanupAfterFailure() }
-                        return@launch
-                    }
-
-                    // Keep the servers that answered; the final check below orders them by fresh latency.
-                    // (A 10 KB "speed test" per server used to run here: it only measured connection setup,
-                    // was overridden by that ordering, and restarted the shared core five times.)
-                    val top20 = aliveServers.distinctBy { endpoint(it) }.take(20)
-                    prefs.saveTopServers(top20)
-                    topServers = top20
+                // Remembered good servers first, then the rest. Connect as soon as one batch has a
+                // working server; the standbys are probed afterwards through the running tunnel.
+                val remembered = prefs.loadTopServers()
+                val candidates = (remembered + servers).distinctBy { it.id }
+                val tested = mutableListOf<Pair<ServerConfig, Long>>()
+                for (batch in candidates.chunked(FIRST_CONNECT_BATCH)) {
+                    val results = XrayEngine.pingChunk(batch, timeoutSeconds = 5)
+                    tested += results
+                    if (results.any { it.second > 0 }) break
+                    updateNotification("Testing servers...", tested.size * 100 / candidates.size)
                 }
 
-                // Final check: use pingChunk (real network test) instead of pingOnly
-                val finalCheck = XrayEngine.pingChunk(topServers, timeoutSeconds = 5)
-                val anyAlive = finalCheck.any { it.second > 0 }
-
-                if (!anyAlive) {
-                    Log.e(TAG, "All top servers are unreachable. Aborting VPN startup.")
+                // Fastest first. The first one carries the traffic.
+                val aliveNow = tested.filter { it.second > 0 }.sortedBy { it.second }.map { it.first }
+                    .distinctBy { endpoint(it) }
+                if (aliveNow.isEmpty()) {
+                    Log.e(TAG, "No working servers found. All pings failed.")
                     if (retryStart(attempt)) return@launch
-                    updateNotification("All servers unreachable. VPN not started.", 0)
+                    updateNotification("No working servers found.", 0)
                     withContext(Dispatchers.Main) { cleanupAfterFailure() }
                     return@launch
                 }
 
-                // Put the servers that just answered first (fastest first). The first one is the
-                // active server, so it must not be one that is currently down.
-                val aliveNow = finalCheck.filter { it.second > 0 }.sortedBy { it.second }.map { it.first }
-                    .distinctBy { endpoint(it) }
-                topServers = aliveNow + topServers.filter { s -> aliveNow.none { it.id == s.id } }
-                prefs.saveTopServers(topServers)
+                val testedIds = tested.map { it.first.id }.toSet()
+                prefs.saveTopServers((aliveNow + remembered.filter { it.id !in testedIds }).take(20))
                 pool.clear()
-                finalCheck.forEach { pool.record(it.first, it.second.takeIf { ms -> ms > 0 }) }
-                val balancerNodes = pool.members(aliveNow.first(), topServers)
+                tested.forEach { pool.record(it.first, it.second.takeIf { ms -> ms > 0 }) }
+                val balancerNodes = pool.members(aliveNow.first(), candidates)
 
                 Log.i(TAG, "Starting Xray with the active server and its standbys...")
                 XrayEngine.mutex.withLock {
@@ -419,6 +387,11 @@ class MeowVpnService : VpnService() {
             var failures = 0
             var offline = false
             var checks = 0
+            // Most standbys are untested right after connecting; find out which ones work.
+            launch {
+                delay(STANDBY_FIRST_PROBE_MS)
+                probeStandbys()
+            }
             while (isActive && isRunning) {
                 // After a failure retry sooner at first (15s, 30s, 60s) up to a cap, so a network that
                 // comes back is noticed quickly without scanning in a tight loop.
