@@ -9,21 +9,11 @@ import org.json.JSONObject
 object XrayConfigBuilder {
     const val SOCKS_PORT = 10808
     const val PROBE_PORT = 10820
+    val PROBE_PORTS = PROBE_PORT until PROBE_PORT + 100
 
     /** The first server carries all traffic; MeowVpnService decides which one that is. */
     private const val ACTIVE_TAG = "proxy-0"
 
-
-    private val LAN_SOURCES = listOf(
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "169.254.0.0/16",
-        "127.0.0.0/8",
-        "fc00::/7",
-        "fe80::/10",
-        "::1/128"
-    )
 
     fun build(server: ServerConfig): String {
         val root = JSONObject()
@@ -40,42 +30,13 @@ object XrayConfigBuilder {
         inbound.put("protocol", "socks")
         val inboundSettings = JSONObject()
         inboundSettings.put("udp", true)
+        requireLocalAuth(inboundSettings)
         inbound.put("settings", inboundSettings)
         inbounds.put(inbound)
         root.put("inbounds", inbounds)
 
         val outbounds = JSONArray()
-        val outbound = JSONObject()
-        outbound.put("tag", "proxy")
-        outbound.put("protocol", "vless")
-
-        val settings = JSONObject()
-        val vnextArray = JSONArray()
-        val vnext = JSONObject()
-        vnext.put("address", server.address)
-        vnext.put("port", server.port)
-
-        val usersArray = JSONArray()
-        val user = JSONObject()
-        user.put("id", server.uuid)
-        user.put("encryption", "none")
-        if (!server.flow.isNullOrEmpty() && server.network == "tcp") user.put("flow", server.flow)
-        usersArray.put(user)
-        vnext.put("users", usersArray)
-        vnextArray.put(vnext)
-        settings.put("vnext", vnextArray)
-        outbound.put("settings", settings)
-
-        outbound.put("streamSettings", buildStreamSettings(server))
-
-        val mux = JSONObject()
-        mux.put("enabled", true)
-        mux.put("concurrency", -1)
-        mux.put("xudpConcurrency", 16)
-        mux.put("xudpProxyUDP443", "skip")
-        outbound.put("mux", mux)
-
-        outbounds.put(outbound)
+        outbounds.put(buildOutbound(server, "proxy"))
 
         val blackhole = JSONObject()
         blackhole.put("tag", "block")
@@ -87,7 +48,42 @@ object XrayConfigBuilder {
         return root.toString()
     }
 
-    /** Transport + security part of a VLESS outbound (tcp / ws / grpc / httpupgrade / xhttp, reality / tls). */
+    private fun requireLocalAuth(settings: JSONObject): JSONObject = settings
+        .put("auth", "password")
+        .put(
+            "accounts",
+            JSONArray().put(
+                JSONObject().put("user", LocalProxyAuth.username).put("pass", LocalProxyAuth.password)
+            )
+        )
+
+    private fun buildOutbound(server: ServerConfig, tag: String): JSONObject {
+        // Flat form: newer cores removed the nested "vnext" / "servers" lists.
+        val settings = JSONObject()
+            .put("address", server.address)
+            .put("port", server.port)
+        if (server.protocol == "trojan") {
+            settings.put("password", server.uuid)
+        } else {
+            settings.put("id", server.uuid).put("encryption", "none")
+            if (!server.flow.isNullOrEmpty() && server.network == "tcp") settings.put("flow", server.flow)
+        }
+
+        val mux = JSONObject()
+            .put("enabled", true)
+            .put("concurrency", -1)
+            .put("xudpConcurrency", 16)
+            .put("xudpProxyUDP443", "skip")
+
+        return JSONObject()
+            .put("tag", tag)
+            .put("protocol", server.protocol)
+            .put("settings", settings)
+            .put("streamSettings", buildStreamSettings(server))
+            .put("mux", mux)
+    }
+
+    /** Transport + security part of an outbound (tcp / ws / grpc / httpupgrade / xhttp, reality / tls). */
     private fun buildStreamSettings(server: ServerConfig): JSONObject {
         val stream = JSONObject()
         stream.put("network", server.network)
@@ -162,7 +158,9 @@ object XrayConfigBuilder {
         lanShareEnabled: Boolean,
         lanSharePassword: String?,
         lanShareRequireAuth: Boolean = true,
-        geoDir: String? = null
+        geoDir: String? = null,
+        lanSubnets: List<String> = emptyList(),
+        ownAddresses: List<String> = emptyList()
     ): String {
         val root = JSONObject()
         if (geoDir != null) {
@@ -183,12 +181,13 @@ object XrayConfigBuilder {
         inbound.put("protocol", "socks")
         val inboundSettings = JSONObject()
         inboundSettings.put("udp", true)
+        requireLocalAuth(inboundSettings)
         inbound.put("settings", inboundSettings)
         if (geoDir != null) inbound.put("sniffing", IranRouting.sniffing())
         inbounds.put(inbound)
 
         // LAN Share inbound (SOCKS5 on port 1080). Password auth is optional; without a password
-        // the routing rules below still restrict it to clients on private (LAN) addresses.
+        // the routing rules below still restrict it to clients on the same local subnet.
         val lanShareInboundEnabled = lanShareEnabled && (!lanShareRequireAuth || !lanSharePassword.isNullOrEmpty())
         if (lanShareInboundEnabled) {
             val lanInbound = JSONObject()
@@ -220,39 +219,9 @@ object XrayConfigBuilder {
         val serverTags = mutableListOf<String>()
 
         for ((index, server) in servers.withIndex()) {
-            val outbound = JSONObject()
             val tag = "proxy-$index"
             serverTags.add(tag)
-            outbound.put("tag", tag)
-            outbound.put("protocol", "vless")
-
-            val settings = JSONObject()
-            val vnextArray = JSONArray()
-            val vnext = JSONObject()
-            vnext.put("address", server.address)
-            vnext.put("port", server.port)
-
-            val usersArray = JSONArray()
-            val user = JSONObject()
-            user.put("id", server.uuid)
-            user.put("encryption", "none")
-            if (!server.flow.isNullOrEmpty() && server.network == "tcp") user.put("flow", server.flow)
-            usersArray.put(user)
-            vnext.put("users", usersArray)
-            vnextArray.put(vnext)
-            settings.put("vnext", vnextArray)
-            outbound.put("settings", settings)
-
-            outbound.put("streamSettings", buildStreamSettings(server))
-
-            val mux = JSONObject()
-            mux.put("enabled", true)
-            mux.put("concurrency", -1)
-            mux.put("xudpConcurrency", 16)
-            mux.put("xudpProxyUDP443", "skip")
-            outbound.put("mux", mux)
-
-            outbounds.put(outbound)
+            outbounds.put(buildOutbound(server, tag))
         }
 
         val blackhole = JSONObject()
@@ -271,6 +240,7 @@ object XrayConfigBuilder {
             inbounds.put(
                 JSONObject().put("tag", "probe-$index").put("listen", "127.0.0.1")
                     .put("port", PROBE_PORT + index).put("protocol", "socks")
+                    .put("settings", requireLocalAuth(JSONObject()))
             )
             rules.put(
                 JSONObject().put("inboundTag", JSONArray().put("probe-$index"))
@@ -290,11 +260,19 @@ object XrayConfigBuilder {
         rules.put(rule)
 
         if (lanShareInboundEnabled) {
-            // Only clients on private/LAN addresses may use the shared proxy, through the same server as the phone.
+            // Apps on this phone must not use this inbound to get around the loopback password.
+            if (ownAddresses.isNotEmpty()) {
+                rules.put(
+                    JSONObject().put("inboundTag", JSONArray().put("socks-lan"))
+                        .put("source", JSONArray(ownAddresses + listOf("127.0.0.0/8", "::1/128")))
+                        .put("outboundTag", "block")
+                )
+            }
+            // Only clients on the same subnet may use the shared proxy, through the same server as the phone.
             val lanAllowRule = JSONObject()
             lanAllowRule.put("inboundTag", JSONArray().put("socks-lan"))
-            val lanSources = JSONArray()
-            for (cidr in LAN_SOURCES) lanSources.put(cidr)
+            // An empty source list would match everyone, so fall back to an address nobody has.
+            val lanSources = JSONArray(lanSubnets.ifEmpty { listOf("192.0.2.1/32") })
             lanAllowRule.put("source", lanSources)
             lanAllowRule.put("outboundTag", ACTIVE_TAG)
             rules.put(TunnelDns.interceptRule("socks-lan").put("source", lanSources))

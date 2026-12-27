@@ -3,6 +3,12 @@ package com.github.mohammed_mahmoudzadeh.meow.vpn.core
 import android.util.Log
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.ServerConfig
 import com.github.mohammed_mahmoudzadeh.meow.vpn.config.XrayConfigBuilder
+import com.github.mohammed_mahmoudzadeh.meow.vpn.net.LanShareManager
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
@@ -10,6 +16,17 @@ import org.json.JSONObject
 object XrayEngine {
     private const val TAG = "XrayEngine"
     private const val MAX_BATCH_SIZE = 5 // libXray limit per request
+
+    /**
+     * Xray is one shared core. Hold this around every start/stop sequence and ping.
+     * [stop] alone may be called without it, so that disconnecting never has to wait.
+     */
+    val mutex = Mutex()
+
+    /** The local subnets the running LAN inbound accepts. */
+    @Volatile
+    var appliedLanSubnets: List<String> = emptyList()
+        private set
 
     fun start(server: ServerConfig): Boolean {
         return try {
@@ -34,7 +51,12 @@ object XrayEngine {
         return try {
             if (servers.isEmpty()) return false
             
-            val configJson = XrayConfigBuilder.buildWithBalancer(servers, lanShareEnabled, lanSharePassword, lanShareRequireAuth, geoDir)
+            val lan = LanShareManager.localNetworks()
+            appliedLanSubnets = lan.subnets
+            val configJson = XrayConfigBuilder.buildWithBalancer(
+                servers, lanShareEnabled, lanSharePassword, lanShareRequireAuth, geoDir,
+                lan.subnets, lan.ownAddresses
+            )
             val requestJson = """{"apiVersion":3,"method":"runXray","payload":{"xrayJson":${escapeJson(configJson)}}}"""
             val response = LibXray.invoke(requestJson)
             Log.i(TAG, "Start with Balancer response: $response")
@@ -82,20 +104,30 @@ object XrayEngine {
         }
     }
 
-    fun pingChunk(servers: List<ServerConfig>, timeoutSeconds: Int = 5): List<Pair<ServerConfig, Long>> {
-        if (servers.isEmpty()) return emptyList()
+    /**
+     * Stops between batches when the caller is cancelled or [shouldContinue] turns false, and
+     * then returns only what was tested.
+     */
+    suspend fun pingChunk(
+        servers: List<ServerConfig>,
+        timeoutSeconds: Int = 5,
+        shouldContinue: () -> Boolean = { true }
+    ): List<Pair<ServerConfig, Long>> {
         val allResults = mutableListOf<Pair<ServerConfig, Long>>()
         val batches = servers.chunked(MAX_BATCH_SIZE)
-        
+
         for ((index, batch) in batches.withIndex()) {
-            Log.d(TAG, "Pinging batch ${index + 1}/${batches.size} (${batch.size} servers)")
-            val batchResults = executeSinglePingBatch(batch, timeoutSeconds)
-            Log.d(TAG, "Batch ${index + 1} results: $batchResults")
-            allResults.addAll(batchResults)
-            
-            if (index < batches.size - 1) {
-                Thread.sleep(300) // Shorter delay
+            val results = mutex.withLock {
+                currentCoroutineContext().ensureActive()
+                if (!shouldContinue()) return allResults
+                Log.d(TAG, "Pinging batch ${index + 1}/${batches.size} (${batch.size} servers)")
+                executeSinglePingBatch(batch, timeoutSeconds)
             }
+            currentCoroutineContext().ensureActive()
+            Log.d(TAG, "Batch ${index + 1} results: $results")
+            allResults.addAll(results)
+
+            if (index < batches.size - 1) delay(300)
         }
         return allResults
     }

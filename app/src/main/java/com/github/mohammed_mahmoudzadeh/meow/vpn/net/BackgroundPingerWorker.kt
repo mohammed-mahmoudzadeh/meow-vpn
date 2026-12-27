@@ -8,6 +8,7 @@ import com.github.mohammed_mahmoudzadeh.meow.vpn.config.ServerConfig
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.XrayEngine
 import com.github.mohammed_mahmoudzadeh.meow.vpn.prefs.ServerPreferences
 import com.github.mohammed_mahmoudzadeh.meow.vpn.service.MeowVpnService
+import kotlinx.coroutines.sync.withLock
 
 class BackgroundPingerWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     private val tag = "BackgroundPinger"
@@ -37,7 +38,7 @@ class BackgroundPingerWorker(appContext: Context, params: WorkerParameters) : Co
         for (chunk in chunks) {
             if (MeowVpnService.isBusy) return Result.success()
             // We can pass a shorter timeout for background tasks to save resources
-            val results = XrayEngine.pingChunk(chunk, timeoutSeconds = 5)
+            val results = XrayEngine.pingChunk(chunk, timeoutSeconds = 5) { !MeowVpnService.isBusy }
             aliveServers.addAll(results.filter { it.second > 0 }.map { it.first })
         }
 
@@ -54,20 +55,27 @@ class BackgroundPingerWorker(appContext: Context, params: WorkerParameters) : Co
         var bestSpeed = 0.0
 
         for (server in serversToSpeedTest) {
-            if (MeowVpnService.isBusy) return Result.success()
-            XrayEngine.stop()
-            if (XrayEngine.start(server)) {
-                // Direct download failed: try again through this server.
-                if (!updated) updated = ConfigUpdater.update(applicationContext, throughProxy = true)
-                val speed = DownloadTester.testSpeed()
-                if (speed > bestSpeed) {
-                    bestSpeed = speed
-                    bestServer = server
+            // The lock makes a connect that starts now wait until this test has released the core.
+            XrayEngine.mutex.withLock {
+                if (MeowVpnService.isBusy) return Result.success()
+                XrayEngine.stop()
+                try {
+                    if (XrayEngine.start(server)) {
+                        // Direct download failed: try again through this server.
+                        if (!updated) updated = ConfigUpdater.update(applicationContext, throughProxy = true)
+                        val speed = DownloadTester.testSpeed()
+                        if (speed > bestSpeed) {
+                            bestSpeed = speed
+                            bestServer = server
+                        }
+                    }
+                } finally {
+                    XrayEngine.stop()
                 }
             }
-            // The VPN may have started meanwhile; don't stop the core it is now using.
-            if (!MeowVpnService.isBusy) XrayEngine.stop()
         }
+
+        if (MeowVpnService.isBusy) return Result.success()
 
         if (bestServer != null) {
             // Save best server + 9 other alive servers

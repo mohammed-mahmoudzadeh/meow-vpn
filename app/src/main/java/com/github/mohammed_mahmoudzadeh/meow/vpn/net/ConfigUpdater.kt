@@ -25,7 +25,7 @@ object ConfigUpdater {
     private const val MAX_BYTES = 1024 * 1024
     private const val URLS_ASSET = "update_urls.txt"
     private const val DEADLINE_MS = 12_000L
-    private const val APPLIED_KEY = "applied_version"
+    private const val APPLIED_KEY = "applied_version_v2"
     private val VERSION = Regex("^# version: (\\d+)")
 
     private class Defaults(val version: Long, val servers: List<ServerConfig>)

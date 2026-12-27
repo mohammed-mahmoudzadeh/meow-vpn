@@ -9,7 +9,9 @@ object ShareLinkParser {
     fun parse(link: String): ServerConfig? {
         val trimmedLink = link.trim()
         return if (trimmedLink.startsWith("vless://", ignoreCase = true)) {
-            parseVless(trimmedLink)
+            parseLink(trimmedLink, "vless")
+        } else if (trimmedLink.startsWith("trojan://", ignoreCase = true)) {
+            parseLink(trimmedLink, "trojan")
         } else {
             Log.w(TAG, "Unsupported protocol")
             null
@@ -19,10 +21,11 @@ object ShareLinkParser {
     private val SUPPORTED_NETWORKS = setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp")
     private val SUPPORTED_SECURITY = setOf("reality", "tls")
 
-    private fun parseVless(link: String): ServerConfig? {
+    private fun parseLink(link: String, protocol: String): ServerConfig? {
         try {
             val uri = Uri.parse(link)
-            val uuid = uri.userInfo ?: return null
+            // VLESS: the user id. Trojan: the password.
+            val uuid = uri.userInfo?.takeIf { it.isNotEmpty() } ?: return null
             val address = uri.host?.trim('[', ']') ?: return null
             val port = if (uri.port != -1) uri.port else 443
             val remark = if (uri.fragment != null) Uri.decode(uri.fragment) else "Unnamed"
@@ -30,7 +33,7 @@ object ShareLinkParser {
             // Reject what the config builder cannot express, instead of producing a server that
             // looks fine but never connects.
             val encryption = uri.getQueryParameter("encryption")
-            if (!encryption.isNullOrEmpty() && encryption != "none") {
+            if (protocol == "vless" && !encryption.isNullOrEmpty() && encryption != "none") {
                 Log.w(TAG, "Skipping '$remark': VLESS encryption '$encryption' is not supported")
                 return null
             }
@@ -47,7 +50,9 @@ object ShareLinkParser {
                 return null
             }
 
-            val security = uri.getQueryParameter("security")?.lowercase()
+            // Trojan links usually omit this because TLS is the protocol's default.
+            val defaultSecurity = if (protocol == "trojan") "tls" else null
+            val security = (uri.getQueryParameter("security")?.lowercase() ?: defaultSecurity)
                 ?.takeIf { it.isNotEmpty() && it != "none" }
             if (security != null && security !in SUPPORTED_SECURITY) {
                 Log.w(TAG, "Skipping '$remark': security '$security' is not supported")
@@ -56,7 +61,7 @@ object ShareLinkParser {
 
             return ServerConfig(
                 remark = remark,
-                protocol = "vless",
+                protocol = protocol,
                 address = address,
                 port = port,
                 uuid = uuid,
@@ -75,7 +80,7 @@ object ShareLinkParser {
                 spiderX = uri.getQueryParameter("spx")
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse VLESS link", e)
+            Log.e(TAG, "Failed to parse $protocol link", e)
             return null
         }
     }

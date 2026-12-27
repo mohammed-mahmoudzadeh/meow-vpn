@@ -19,6 +19,8 @@ object HevConfigBuilder {
               port: $SOCKS_PORT
               address: 127.0.0.1
               udp: 'udp'
+              username: '${LocalProxyAuth.username}'
+              password: '${LocalProxyAuth.password}'
               pipeline: false
             misc:
               task-stack-size: 24576

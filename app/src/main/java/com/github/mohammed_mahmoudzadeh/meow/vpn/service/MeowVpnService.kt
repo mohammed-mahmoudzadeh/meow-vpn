@@ -31,6 +31,7 @@ import com.github.mohammed_mahmoudzadeh.meow.vpn.core.HevTunnel
 import com.github.mohammed_mahmoudzadeh.meow.vpn.core.XrayEngine
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.BackgroundPingerWorker
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.ConnectionProbe
+import com.github.mohammed_mahmoudzadeh.meow.vpn.net.LanShareManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.SubscriptionManager
 import com.github.mohammed_mahmoudzadeh.meow.vpn.prefs.ServerPreferences
 import com.github.mohammed_mahmoudzadeh.meow.vpn.routing.GeoAssets
@@ -144,9 +145,6 @@ class MeowVpnService : VpnService() {
 
     /** Wakes the watchdog early, e.g. when the device switches between Wi-Fi and mobile data. */
     private val healthKick = Channel<Unit>(Channel.CONFLATED)
-
-    /** Xray is one shared core: only one stop/start sequence at a time. */
-    private val xrayMutex = Mutex()
 
     /** The servers the running Xray instance was started with. */
     @Volatile
@@ -304,33 +302,41 @@ class MeowVpnService : VpnService() {
                 val balancerNodes = pool.members(aliveNow.first(), topServers)
 
                 Log.i(TAG, "Starting Xray with the active server and its standbys...")
-                XrayEngine.stop()
-                
-                val lanShareEnabled = prefs.isLanShareEnabled()
-                val lanSharePassword = prefs.getLanSharePassword()
-                val lanShareAuth = prefs.isLanShareAuthRequired()
-                val started = XrayEngine.startWithBalancer(
-                    balancerNodes, lanShareEnabled, lanSharePassword, lanShareAuth,
-                    GeoAssets.install(this@MeowVpnService)
-                )
-                lanShareActive = started && lanShareEnabled && (!lanShareAuth || !lanSharePassword.isNullOrEmpty())
-                lanShareAuthApplied = lanShareAuth
-                if (started) {
-                    activeServers = balancerNodes
-                    Log.i(TAG, "Started with ${balancerNodes.size} server(s): $balancerNodes")
-                }
-                
-                if (started) {
-                    withContext(Dispatchers.Main) {
-                        establishAndStart(balancerNodes.first())
-                        if (isRunning) {
-                            updateNotification("Connected to ${balancerNodes.first().remark}", 0)
-                            startWatchdog()
+                XrayEngine.mutex.withLock {
+                    try {
+                        ensureActive()
+                        XrayEngine.stop()
+
+                        val lanShareEnabled = prefs.isLanShareEnabled()
+                        val lanSharePassword = prefs.getLanSharePassword()
+                        val lanShareAuth = prefs.isLanShareAuthRequired()
+                        val started = XrayEngine.startWithBalancer(
+                            balancerNodes, lanShareEnabled, lanSharePassword, lanShareAuth,
+                            GeoAssets.install(this@MeowVpnService)
+                        )
+                        lanShareActive = started && lanShareEnabled && (!lanShareAuth || !lanSharePassword.isNullOrEmpty())
+                        lanShareAuthApplied = lanShareAuth
+                        if (started) {
+                            activeServers = balancerNodes
+                            Log.i(TAG, "Started with ${balancerNodes.size} server(s): $balancerNodes")
                         }
+
+                        if (started) {
+                            withContext(Dispatchers.Main) {
+                                establishAndStart(balancerNodes.first())
+                                if (isRunning) {
+                                    updateNotification("Connected to ${balancerNodes.first().remark}", 0)
+                                    startWatchdog()
+                                }
+                            }
+                        } else {
+                            Log.e(TAG, "Xray failed to start with top servers.")
+                            withContext(Dispatchers.Main) { cleanupAfterFailure() }
+                        }
+                    } finally {
+                        // Cancelled while Xray was starting: don't leave the core running.
+                        if (!isRunning) XrayEngine.stop()
                     }
-                } else {
-                    Log.e(TAG, "Xray failed to start with top servers.")
-                    withContext(Dispatchers.Main) { cleanupAfterFailure() }
                 }
 
             } catch (e: CancellationException) {
@@ -351,14 +357,15 @@ class MeowVpnService : VpnService() {
      */
     private fun applyLanShare() {
         lanApplyJob?.cancel()
-        lanApplyJob = serviceScope.launch { restartXray(activeServers) }
+        // Waits for a switch or scan in progress: restarting the core under a scan would break it.
+        lanApplyJob = serviceScope.launch { switchMutex.withLock { restartXray(activeServers) } }
     }
 
     /**
      * Restarts the Xray core with [servers] (and the current LAN sharing preferences) while the
      * tunnel stays up. Returns false if nothing was restarted or Xray could not be started.
      */
-    private suspend fun restartXray(servers: List<ServerConfig>): Boolean = xrayMutex.withLock {
+    private suspend fun restartXray(servers: List<ServerConfig>): Boolean = XrayEngine.mutex.withLock {
         if (!isRunning || servers.isEmpty()) return@withLock false
 
         val enabled = prefs.isLanShareEnabled()
@@ -422,6 +429,11 @@ class MeowVpnService : VpnService() {
                 }
                 val networkChanged = withTimeoutOrNull(wait) { healthKick.receive() } != null
                 if (!isRunning) break
+
+                // A hotspot or Wi-Fi that appeared or changed needs new LAN rules.
+                if (lanShareActive && LanShareManager.localNetworks().subnets != XrayEngine.appliedLanSubnets) {
+                    applyLanShare()
+                }
 
                 if (!hasUnderlyingInternet()) {
                     // Airplane mode, no signal, Wi-Fi dropped: nothing to fix until it is back.
@@ -627,12 +639,12 @@ class MeowVpnService : VpnService() {
         val candidates = all.filter { it.address != excludeHost }.take(MAX_RECOVERY_CANDIDATES)
 
         // pingBatch needs the shared core idle. The tunnel stays up, so nothing leaks meanwhile.
-        xrayMutex.withLock { XrayEngine.stop() }
+        XrayEngine.mutex.withLock { XrayEngine.stop() }
 
         val alive = mutableListOf<Pair<ServerConfig, Long>>()
         for (chunk in candidates.chunked(10)) {
             if (!isRunning) return
-            val results = XrayEngine.pingChunk(chunk, timeoutSeconds = 5)
+            val results = XrayEngine.pingChunk(chunk, timeoutSeconds = 5) { isRunning }
             Log.d(TAG, "Recovery scan: ${results.count { it.second > 0 }} of ${chunk.size} alive")
             alive += results.filter { it.second > 0 }
             if (alive.size >= ServerPool.SIZE / 2) break
@@ -828,6 +840,8 @@ class MeowVpnService : VpnService() {
     }
 
     private fun updateNotification(text: String, progress: Int = 0) {
+        // After a disconnect, a task still winding down must not bring the notification back.
+        if (!isBusy) return
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIFICATION_ID, buildNotification(text, progress))
     }

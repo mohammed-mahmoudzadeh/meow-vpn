@@ -23,6 +23,31 @@ object LanShareManager {
         return sb.toString()
     }
 
+    // Wi-Fi, hotspot, Ethernet, USB and Bluetooth tethering; never mobile data or the tunnel.
+    private val LAN_INTERFACE = Regex("^(wlan|swlan|ap|softap|eth|rndis|usb|ncm|bt-pan|p2p).*")
+
+    class LocalNetworks(val subnets: List<String>, val ownAddresses: List<String>)
+
+    /** The subnets this device is directly attached to, and its own addresses on them. */
+    fun localNetworks(): LocalNetworks = try {
+        val addresses = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { it.isUp && !it.isLoopback && LAN_INTERFACE.matches(it.name) }
+            .flatMap { it.interfaceAddresses }
+        val subnets = mutableListOf<String>()
+        val own = mutableListOf<String>()
+        for (item in addresses) {
+            val ip = item.address?.hostAddress?.substringBefore('%') ?: continue
+            val prefix = item.networkPrefixLength.toInt()
+            // A zero or nonsense prefix would open the proxy to everyone.
+            if (prefix < 8) continue
+            subnets.add("$ip/$prefix")
+            own.add(ip)
+        }
+        LocalNetworks(subnets.distinct().sorted(), own.distinct().sorted())
+    } catch (e: Exception) {
+        LocalNetworks(emptyList(), emptyList())
+    }
+
     /**
      * Returns this device's IPv4 address on the local network.
      *
