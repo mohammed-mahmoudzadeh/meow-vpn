@@ -29,7 +29,9 @@ hotspot, enter the phone's IP address during setup.
 |---|---|
 | Start, stop or inspect the service | `sudo systemctl start\|stop\|status meow-vpn-forward` |
 | Test the connection to the phone | `sudo meow-vpn-forward status` |
-| Change the address or password | `sudo meow-vpn-forward setup` |
+| Set or change the password | `sudo meow-vpn-forward password set` |
+| Turn the password off | `sudo meow-vpn-forward password off` |
+| Change the phone address | `sudo meow-vpn-forward setup` |
 | Show the log | `meow-vpn-forward logs` |
 | Proxy variables in every new terminal | `sudo meow-vpn-forward shell on\|off` |
 | Variables in this terminal (bash, zsh) | `eval "$(meow-vpn-forward env)"` |

@@ -74,6 +74,27 @@ def install():
     print(f"\nInstalled. Check with: sudo {NAME} status")
 
 
+def password(action):
+    """Set, change or turn off the password this computer uses for the phone."""
+    need_root()
+    cfg = load()
+    new = ""
+    if action == "set":
+        new = getpass.getpass("New LAN share password: ")
+        if not new:
+            sys.exit("Empty password, nothing changed. To turn it off: password off")
+        if len(new.encode()) > 255:
+            sys.exit("The password is too long.")
+        if getpass.getpass("Repeat it: ") != new:
+            sys.exit("The passwords differ, nothing changed.")
+    cfg["password"] = new
+    save(cfg)
+    if UNIT.exists():
+        systemctl("restart", NAME)
+    print("Password saved." if new else "Password turned off.")
+    print("Use the same setting in LAN share on the phone.")
+
+
 def shell_variables(on):
     need_root()
     if on:

@@ -22,6 +22,8 @@ def parser():
         ("run", "run in the foreground"),
     ):
         commands.add_parser(name, help=text)
+    secret = commands.add_parser("password", help="set, change or turn off the password (sudo)")
+    secret.add_argument("action", choices=("set", "off"))
     env = commands.add_parser("env", help="print proxy variables for the shell")
     env.add_argument("--fish", action="store_true")
     auto = commands.add_parser("shell", help="proxy variables in every new terminal (sudo)")
@@ -48,6 +50,8 @@ def main():
         getattr(service, command)()
     elif command in ("start", "stop", "restart"):
         sys.exit(service.systemctl(command, NAME))
+    elif command == "password":
+        service.password(args.action)
     elif command == "status":
         service.need_root()
         health.status()
