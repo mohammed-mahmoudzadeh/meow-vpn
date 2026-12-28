@@ -35,3 +35,7 @@ tools/private/
 #vs code
 .vscode/
 app/src/main/assets/geo/
+
+# Python
+__pycache__/
+*.pyc

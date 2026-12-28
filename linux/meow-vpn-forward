@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+# Installed as a symlink in /usr/local/bin, so look next to the real file.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from meow_vpn_forward.cli import main
+
+main()
