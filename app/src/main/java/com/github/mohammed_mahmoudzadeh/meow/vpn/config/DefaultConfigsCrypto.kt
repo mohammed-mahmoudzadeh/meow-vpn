@@ -12,7 +12,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Reads the encrypted default configs produced by `tools/meow_crypt.py`.
+ * Reads the encrypted default configs produced by `tools/configs/meow_crypt.py`.
  *
  * Layout ("MEOWENC1", big-endian):
  *

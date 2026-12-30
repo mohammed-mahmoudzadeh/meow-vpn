@@ -3,9 +3,9 @@
 
     pip install cryptography
 
-    tools/meow_crypt.py keygen                 # once; private key stays OUTSIDE the repository
-    tools/meow_crypt.py encrypt                # tools/private/default_configs.txt -> assets/default_configs.enc
-    tools/meow_crypt.py decrypt --in FILE.enc  # public key only; this is what the app does
+    tools/configs/meow_crypt.py keygen                 # once; private key stays OUTSIDE the repository
+    tools/configs/meow_crypt.py encrypt                # tools/private/default_configs.txt -> assets/default_configs.enc
+    tools/configs/meow_crypt.py decrypt --in FILE.enc  # public key only; this is what the app does
 
 File format "MEOWENC1" (all integers big-endian):
 
@@ -36,7 +36,7 @@ try:
 except ImportError:
     sys.exit("Missing dependency. Install it with: pip install cryptography")
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parents[2]
 ASSETS = REPO / "app" / "src" / "main" / "assets"
 
 DEFAULT_PRIVATE_KEY = Path.home() / ".meow-keys" / "defaults_private.pem"

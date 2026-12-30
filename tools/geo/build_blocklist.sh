@@ -2,7 +2,7 @@
 # Builds app/src/main/assets/geo/nsfw.dat. Needs git, curl, python3 and Go 1.24+.
 set -eu
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/app/src/main/assets/geo"
 url="https://media.githubusercontent.com/media/zachlagden/Pi-hole-Optimized-Blocklists/main/lists/nsfw_abp.txt"
 work=$(mktemp -d)

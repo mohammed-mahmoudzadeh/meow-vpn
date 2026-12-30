@@ -1,5 +1,6 @@
-package com.github.mohammed_mahmoudzadeh.meow.vpn
+package com.github.mohammed_mahmoudzadeh.meow.vpn.ui
 
+import com.github.mohammed_mahmoudzadeh.meow.vpn.R
 import android.animation.ObjectAnimator
 import android.content.ClipData
 import android.content.ClipboardManager

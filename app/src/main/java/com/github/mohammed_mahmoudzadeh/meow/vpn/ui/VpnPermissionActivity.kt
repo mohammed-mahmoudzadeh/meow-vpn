@@ -1,4 +1,4 @@
-package com.github.mohammed_mahmoudzadeh.meow.vpn
+package com.github.mohammed_mahmoudzadeh.meow.vpn.ui
 
 import android.Manifest
 import android.app.Activity

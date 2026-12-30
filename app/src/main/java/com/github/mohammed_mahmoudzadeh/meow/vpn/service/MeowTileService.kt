@@ -7,7 +7,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
-import com.github.mohammed_mahmoudzadeh.meow.vpn.VpnPermissionActivity
+import com.github.mohammed_mahmoudzadeh.meow.vpn.ui.VpnPermissionActivity
 
 class MeowTileService : TileService() {
     private val tag = "MeowTileService"

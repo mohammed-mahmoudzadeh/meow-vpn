@@ -13,7 +13,7 @@ object GeoAssets {
     private const val DIR = "geo"
     private val FILES = listOf("geoip.dat", "geosite.dat")
 
-    // Built by tools/build_blocklist.sh. Without it the app works, but nothing is blocked.
+    // Built by tools/geo/build_blocklist.sh. Without it the app works, but nothing is blocked.
     private const val BLOCKLIST = Blocklist.FILE
 
     /** Folder holding the geo databases (and the blocklist, if bundled), or null if they are unavailable (then everything is proxied). */
