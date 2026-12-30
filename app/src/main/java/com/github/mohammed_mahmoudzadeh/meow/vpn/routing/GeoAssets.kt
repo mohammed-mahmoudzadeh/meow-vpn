@@ -13,7 +13,10 @@ object GeoAssets {
     private const val DIR = "geo"
     private val FILES = listOf("geoip.dat", "geosite.dat")
 
-    /** Folder holding both files, or null if they are unavailable (then everything is proxied). */
+    // Built by tools/build_blocklist.sh. Without it the app works, but nothing is blocked.
+    private const val BLOCKLIST = Blocklist.FILE
+
+    /** Folder holding the geo databases (and the blocklist, if bundled), or null if they are unavailable (then everything is proxied). */
     @Synchronized
     fun install(context: Context): String? = try {
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
@@ -26,6 +29,12 @@ object GeoAssets {
         if (!upToDate) {
             stamp.delete()
             FILES.forEach { copy(context, it, dir) }
+            if (context.assets.list(DIR)?.contains(BLOCKLIST) == true) {
+                copy(context, BLOCKLIST, dir)
+            } else {
+                Log.w(TAG, "No $BLOCKLIST in this build: nothing will be blocked")
+                File(dir, BLOCKLIST).delete()
+            }
             stamp.writeText(version)
         }
         dir.absolutePath

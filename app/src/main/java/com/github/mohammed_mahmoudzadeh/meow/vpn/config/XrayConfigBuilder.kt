@@ -1,6 +1,7 @@
 package com.github.mohammed_mahmoudzadeh.meow.vpn.config
 
 import com.github.mohammed_mahmoudzadeh.meow.vpn.net.LanShareManager
+import com.github.mohammed_mahmoudzadeh.meow.vpn.routing.Blocklist
 import com.github.mohammed_mahmoudzadeh.meow.vpn.routing.IranRouting
 import com.github.mohammed_mahmoudzadeh.meow.vpn.routing.TunnelDns
 import org.json.JSONArray
@@ -247,6 +248,8 @@ object XrayConfigBuilder {
                     .put("outboundTag", serverTags[index])
             )
         }
+        // Blocked sites come before every rule that would let them through.
+        if (geoDir != null) Blocklist.rule(geoDir, "block")?.let { rules.put(it) }
         // DNS first, so port 53 never matches a direct rule below.
         rules.put(TunnelDns.upstreamRule(ACTIVE_TAG))
         rules.put(TunnelDns.interceptRule("socks-in"))

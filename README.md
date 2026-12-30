@@ -52,6 +52,7 @@ To use the shared connection on a Linux computer, follow the [Linux guide](linux
 1. Put `libXray.aar` ([libXray](https://github.com/XTLS/libXray)) and `hev-socks5-tunnel.aar`
    ([hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel)) in `app/libs/`.
 2. Download the geo databases: `tools/download_geo.sh`
-3. Build: `./gradlew assembleRelease`
+3. Build the blocklist: `tools/build_blocklist.sh` ([details](tools/BLOCKLIST.md))
+4. Build: `./gradlew assembleRelease`
 
 To change the built-in server list, see [tools/README.md](tools/README.md).
